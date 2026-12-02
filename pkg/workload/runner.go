@@ -65,6 +65,7 @@ func execute(ctx context.Context, cfg *config.Config, client *k8s.Client, base f
 	opts := base
 	if resetNamespace(cfg) {
 		log.Printf("Resetting namespace %s (clearing leftovers)", cfg.Cluster.Namespace)
+		cleanupObjectResources(ctx, client, cfg)
 		if err := k8s.ResetNamespace(ctx, client, cfg.Cluster.Namespace, cfg.Cluster.WaitTimeout.Duration()); err != nil {
 			return nil, fmt.Errorf("reset namespace: %w", err), opts
 		}
@@ -349,6 +350,9 @@ func cleanup(client *k8s.Client, cfg *config.Config) error {
 	}
 	log.Printf("Cleaning up resources in namespace %s", cfg.Cluster.Namespace)
 
+	// OBC deletion can outlast the namespace wait, so it gets its own context.
+	cleanupObjectResources(context.Background(), client, cfg)
+
 	// Fresh context per cleanup so a prior timeout cannot poison every API call.
 	ctx, cancel := context.WithTimeout(context.Background(), cfg.Cluster.WaitTimeout.Duration())
 	defer cancel()
@@ -365,4 +369,67 @@ func cleanup(client *k8s.Client, cfg *config.Config) error {
 	}
 	log.Printf("Cleanup complete")
 	return nil
+}
+
+// cleanupObjectResources runs the object-run cleanup sequence before the namespace is
+// deleted, so a claim whose finalizer never clears cannot hold the namespace
+// in Terminating:
+//
+//	T+0 stop the workload (worker pods and their spec ConfigMaps)
+//	T+1 delete the ObjectBucketClaims
+//	T+2 wait for the ObjectBuckets they were bound to to be cleaned up
+//	T+3 verify the per-claim Secret and ConfigMap are gone
+//	T+4 confirm no workload resources remain in the namespace
+//
+// Every step logs and carries on: a failure must not stop the namespace delete
+// that follows.
+func cleanupObjectResources(ctx context.Context, client *k8s.Client, cfg *config.Config) {
+	if !cfg.Tools.Object.Enabled {
+		return
+	}
+	ns := cfg.Cluster.Namespace
+	timeout := cfg.Tools.Object.OBCDeleteTimeout.Duration()
+	if timeout <= 0 {
+		timeout = 10 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*timeout+time.Minute)
+	defer cancel()
+
+	log.Printf("Cleanup T+0: stopping object workload pods in %s", ns)
+	if left, err := k8s.StopObjectWorkers(ctx, client, ns, time.Minute); err != nil {
+		log.Printf("Cleanup T+0: stop workload: %v", err)
+	} else if len(left) > 0 {
+		log.Printf("WARNING: Cleanup T+0: worker pods still present after 1m: %v", left)
+	}
+
+	log.Printf("Cleanup T+1: deleting ObjectBucketClaims in %s", ns)
+	claims, buckets, err := k8s.PurgeOBCs(ctx, client, ns, timeout)
+	if err != nil {
+		log.Printf("Cleanup T+1: purge OBCs: %v", err)
+	}
+	log.Printf("Cleanup T+1: %d ObjectBucketClaim(s) deleted", len(claims))
+
+	log.Printf("Cleanup T+2: waiting for %d ObjectBucket(s) to be cleaned up", len(buckets))
+	if left, err := k8s.WaitObjectBucketsGone(ctx, client, buckets, timeout); err != nil {
+		log.Printf("Cleanup T+2: wait ObjectBuckets: %v", err)
+	} else if len(left) > 0 {
+		log.Printf("WARNING: Cleanup T+2: ObjectBucket(s) still present after %s, left behind: %v", timeout, left)
+	}
+
+	log.Printf("Cleanup T+3: verifying Secret and ConfigMap cleanup for %d claim(s)", len(claims))
+	if left, err := k8s.VerifyClaimDataGone(ctx, client, ns, claims, time.Minute); err != nil {
+		log.Printf("Cleanup T+3: verify claim data: %v", err)
+	} else if len(left) > 0 {
+		log.Printf("WARNING: Cleanup T+3: not garbage-collected after 1m, deleted by hand: %v", left)
+	}
+
+	residual, err := k8s.NamespaceResiduals(ctx, client, ns)
+	switch {
+	case err != nil:
+		log.Printf("Cleanup T+4: list namespace resources: %v", err)
+	case len(residual) > 0:
+		log.Printf("WARNING: Cleanup T+4: namespace %s not clean, the namespace delete will remove: %v", ns, residual)
+	default:
+		log.Printf("Cleanup T+4: namespace %s is clean", ns)
+	}
 }
