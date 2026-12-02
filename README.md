@@ -314,6 +314,9 @@ Each suite entry is a pattern with `name`, optional `category`/`size`/`runtime`,
 | `--object-resume` | `false` | Reuse buckets from `--object-seed`. Requires an object-only run (`run object` or `--object-only`) and does not delete the namespace |
 | `--object-insecure-tls` | `false` | Skip S3 TLS verification. Logged on the control plane and in the worker |
 | `--object-force` | `false` | Start the write phase even when the capacity preflight fails |
+| `--object-duration` | `0s` | Hold the write and read phases under load for this long. `0` walks the objects once. Must be less than `--object-phase-timeout` |
+| `--object-events` | `false` | Record every S3 call as NDJSON under `<results-dir>/object-events/` |
+| `--object-event-sample` | `0` | Record 1 in N successful S3 calls. Errors and retries are always recorded |
 
 `generate-config` flags:
 
@@ -331,6 +334,35 @@ Each suite entry is a pattern with `name`, optional `category`/`size`/`runtime`,
 The control plane uses only the Kubernetes API. Worker pods run this binary's `s3-worker` command and make every S3 call, including bucket creation when `--object-provisioning s3`. Build an image with `make image` and pass it on the command line with `--object-image`. The default is `ghcr.io/paraggit/odf-io-stress:latest`. [docs/object-image.md](docs/object-image.md) is the build and push walkthrough.
 
 Bucket names come from the seed: `<key-prefix>-<first 8 hex chars>-<ordinal>`, for example `objstress-4f2a9c1d-007`. The seed is random when unset, printed on stderr, and stored in `summary.json` as `options.object-seed`. Object bytes are derived from that seed, so a later verify does not need a saved object list. Repeat the same profile, bucket count, object count, size mix, and key layout when you resume.
+
+### Breaking the cluster while the workload runs
+
+The workload is both the load generator and the correctness oracle. It does not inject faults itself: you break the cluster with a separate tool (krkn, a node drain, deleting a NooBaa pod) while the workload holds sustained object IO, and then it tells you whether NooBaa lost or corrupted anything. Everything below exists to make the answer trustworthy.
+
+**Sustained load.** `--object-duration` keeps the write and read phases re-walking their objects for that long instead of passing over them once, so there is a window to break something in. Rewrites are byte-identical — the payload is a pure function of the seed, bucket, key and version — so repeated writes do not change what a later verify expects. Verify and delete never sustain: verify is the quiescent check that runs once the load has stopped, and a concurrent delete would make an object's existence underivable from the seed. Keep the duration below `--object-phase-timeout`, which is the worker pod's deadline.
+
+```bash
+# 30 minutes of object IO, then one full verification of every object
+./odf-io-stress run object noobaa --object-duration 30m --results-dir results/sustained
+```
+
+**The event stream.** A run summary tells you how many operations failed, but not *when*, and a fault injected by another tool happened on its own clock. `--object-events` records every attempted S3 call as one line of NDJSON — timestamp, bucket, key, operation, `ok`/`retry`/`error`, S3 code, HTTP status, request id, latency — so a run can be lined up against the fault timeline afterwards. Workers write it to their stdout and the control plane collects it into `<results-dir>/object-events/<pod>.ndjson`.
+
+On a long run the volume matters, so `--object-event-sample N` records only 1 in N successful operations. Errors and retries are never sampled out: a failure is the evidence the run exists to produce.
+
+```bash
+# Which bucket was failing, and when
+jq -r 'select(.status=="error") | "\(.ts) \(.bucket) \(.op) \(.code)"' \
+  results/sustained/object-events/*.ndjson
+
+# Retries per minute, to find the edges of a fault window
+jq -r 'select(.status=="retry") | .ts[0:16]' \
+  results/sustained/object-events/*.ndjson | sort | uniq -c
+```
+
+**Telling "never written" from "lost".** A verify pass sees only a bucket's final state, so a missing object is ambiguous: either a fault killed its write during the run, or NooBaa dropped an object it had already acknowledged. Only the second is a bug. The write phase therefore records the objects it knows it never wrote and passes them to verify as an exclusion list, so a missing object inside the list is reported as expected and a missing object outside it still fails the run. The list is kept as merged index ranges, so its size tracks the number of fault windows rather than the number of objects. It appears in the per-bucket results as `unwrittenRanges`, `unwrittenCount` and, on the verify side, `skippedUnwritten`.
+
+A run that never sets `--object-duration` or `--object-events` behaves exactly as it did before: a single pass, no event stream, and an empty exclusion list.
 
 ### Examples
 
@@ -363,6 +395,30 @@ Bucket names come from the seed: `<key-prefix>-<first 8 hex chars>-<ordinal>`, f
 
 # Object workload and a FIO smoke recipe in the same namespace
 ./odf-io-stress run fio --recipe smoke --object --object-profile smoke --results-dir results/both
+
+# Hold NooBaa under object IO for 30 minutes, then verify every object.
+# Inject faults from another terminal while this runs
+./odf-io-stress run object noobaa --object-duration 30m \
+  --results-dir results/noobaa-sustained
+
+# The same run, recording every S3 call so failures can be matched against
+# when the faults were injected
+./odf-io-stress run object noobaa --object-duration 30m --object-events \
+  --results-dir results/noobaa-fault-window
+
+# A four-hour scale run. Every error and retry is recorded, but only 1 in
+# 100 successes, so the stream stays a manageable size
+./odf-io-stress run object noobaa --object-profile scale \
+  --object-duration 4h --object-events --object-event-sample 100 \
+  --results-dir results/noobaa-scale
+
+# Load now, verify later: keep the buckets, then check them in a second run.
+# Copy object-seed from the first summary
+./odf-io-stress run object noobaa --object-duration 10m \
+  --object-phases create,write,read --no-cleanup \
+  --results-dir results/noobaa-load
+./odf-io-stress run object --object-resume --object-seed <seed> \
+  --object-phases verify --results-dir results/noobaa-check
 
 # Print ObjectBucketClaim and worker-pod YAML. Creates nothing
 ./odf-io-stress run object --object-profile smoke --dry-run

@@ -4,13 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/dynamic"
 )
 
 // OBCGVR is the ObjectBucketClaim resource. ObjectBucket is cluster-scoped.
@@ -203,6 +207,80 @@ func DeleteOBC(ctx context.Context, c *Client, namespace, name string) error {
 	}
 	if err != nil {
 		return fmt.Errorf("delete OBC %s: %w", name, err)
+	}
+	return nil
+}
+
+// PurgeOBCs deletes every ObjectBucketClaim in the namespace and waits for
+// them to disappear. A claim still present after the timeout has its
+// finalizers removed so it cannot hold the namespace in Terminating; its
+// ObjectBucket may be left behind and is logged. A cluster without the OBC
+// CRD has nothing to purge.
+//
+// It returns the names of the claims and of the ObjectBuckets they were bound
+// to, read before deletion, so the caller can verify those are gone too.
+func PurgeOBCs(ctx context.Context, c *Client, namespace string, timeout time.Duration) (claims, objectBuckets []string, err error) {
+	if timeout <= 0 {
+		timeout = 10 * time.Minute
+	}
+	dc, err := dynamicClient(c)
+	if err != nil {
+		return nil, nil, err
+	}
+	res := dc.Resource(OBCGVR).Namespace(namespace)
+	list, err := res.List(ctx, metav1.ListOptions{})
+	if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("list OBCs in %s: %w", namespace, err)
+	}
+	for _, item := range list.Items {
+		claims = append(claims, item.GetName())
+		if ob, _, _ := unstructured.NestedString(item.Object, "status", "objectBucketName"); ob != "" {
+			objectBuckets = append(objectBuckets, ob)
+		}
+		if item.GetDeletionTimestamp() != nil {
+			continue
+		}
+		if err := res.Delete(ctx, item.GetName(), metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+			return claims, objectBuckets, fmt.Errorf("delete OBC %s: %w", item.GetName(), err)
+		}
+	}
+
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for {
+		cur, err := res.List(ctx, metav1.ListOptions{})
+		if err != nil && !apierrors.IsNotFound(err) {
+			return claims, objectBuckets, fmt.Errorf("list OBCs in %s: %w", namespace, err)
+		}
+		var left []unstructured.Unstructured
+		if err == nil {
+			left = cur.Items
+		}
+		if len(left) == 0 {
+			return claims, objectBuckets, nil
+		}
+		select {
+		case <-waitCtx.Done():
+			return claims, objectBuckets, stripOBCFinalizers(ctx, res, left, timeout)
+		case <-ticker.C:
+		}
+	}
+}
+
+func stripOBCFinalizers(ctx context.Context, res dynamic.ResourceInterface, left []unstructured.Unstructured, timeout time.Duration) error {
+	patch := []byte(`{"metadata":{"finalizers":null}}`)
+	for _, item := range left {
+		name := item.GetName()
+		obName, _, _ := unstructured.NestedString(item.Object, "status", "objectBucketName")
+		log.Printf("WARNING: OBC %s still present after %s (finalizers=%v); removing finalizers so the namespace can terminate (ObjectBucket %q may be left behind)", name, timeout, item.GetFinalizers(), obName)
+		if _, err := res.Patch(ctx, name, types.MergePatchType, patch, metav1.PatchOptions{}); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("remove finalizers from OBC %s: %w", name, err)
+		}
 	}
 	return nil
 }

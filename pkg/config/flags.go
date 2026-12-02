@@ -218,6 +218,19 @@ func ApplyChangedFlags(fs *pflag.FlagSet, cfg *Config) error {
 			cfg.Tools.Object.OBCDeleteTimeout = Duration(d)
 		}
 	})
+	get("object-duration", func() {
+		var d time.Duration
+		d, err = fs.GetDuration("object-duration")
+		if err == nil {
+			cfg.Tools.Object.Duration = Duration(d)
+		}
+	})
+	get("object-events", func() {
+		cfg.Tools.Object.Events, err = fs.GetBool("object-events")
+	})
+	get("object-event-sample", func() {
+		cfg.Tools.Object.EventSampleRate, err = fs.GetInt("object-event-sample")
+	})
 	get("object-provisioning", func() {
 		cfg.Tools.Object.Provisioning, err = fs.GetString("object-provisioning")
 	})
