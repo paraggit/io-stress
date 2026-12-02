@@ -55,8 +55,10 @@ func (rt *runtime) writeBucket(ctx context.Context, c *objstore.Client, a *acc) 
 	if b.Versioned && !supported(b, objstore.CapVersioning) {
 		a.skip("versioning unsupported: " + unsupportedDetail(b, objstore.CapVersioning) + "; writing a single version")
 	}
-	_ = a.walk(func(ctx context.Context, i uint64) error {
-		return rt.putIndex(ctx, c, a, b, i)
+	a.repeat(func() {
+		_ = a.walk(func(ctx context.Context, i uint64) error {
+			return rt.putIndex(ctx, c, a, b, i)
+		})
 	})
 	rt.abortCases(ctx, c, a, b)
 	return nil
@@ -65,6 +67,7 @@ func (rt *runtime) writeBucket(ctx context.Context, c *objstore.Client, a *acc) 
 func (rt *runtime) putIndex(ctx context.Context, c *objstore.Client, a *acc, b BucketSpec, i uint64) error {
 	key, err := objstore.Key(rt.spec.KeyLayout, rt.spec.KeyPrefix, i)
 	if err != nil {
+		a.noteUnwritten(i)
 		a.fail(err)
 		return nil
 	}
@@ -88,6 +91,7 @@ func (rt *runtime) putIndex(ctx context.Context, c *objstore.Client, a *acc, b B
 		if multipart {
 			mp, err := c.UploadMultipart(ctx, b.Name, key, size, rt.spec.MultipartPartSize, meta, body)
 			if err != nil {
+				a.noteUnwritten(i)
 				a.fail(err)
 				return err
 			}
@@ -95,6 +99,7 @@ func (rt *runtime) putIndex(ctx context.Context, c *objstore.Client, a *acc, b B
 		} else {
 			put, err = c.PutObject(ctx, b.Name, key, size, meta, body)
 			if err != nil {
+				a.noteUnwritten(i)
 				a.fail(err)
 				return err
 			}
@@ -104,6 +109,7 @@ func (rt *runtime) putIndex(ctx context.Context, c *objstore.Client, a *acc, b B
 			rt.verifyGet(ctx, c, a, b, key, ver, size, put.VersionID, put.ETag, multipart)
 		}
 	}
+	a.wroteOK(i)
 	a.ok(1, moved)
 	return nil
 }
@@ -147,38 +153,40 @@ func (rt *runtime) abortCases(ctx context.Context, c *objstore.Client, a *acc, b
 
 func (rt *runtime) readBucket(ctx context.Context, c *objstore.Client, a *acc) error {
 	b := a.bucket
-	_ = a.walk(func(ctx context.Context, i uint64) error {
-		key, err := objstore.Key(rt.spec.KeyLayout, rt.spec.KeyPrefix, i)
-		if err != nil {
-			a.fail(err)
-			return nil
-		}
-		size := objstore.SizeFor(rt.seed, i, rt.mix)
-		ver := latestVersion(rt.spec, b)
-		if _, err := c.HeadObject(ctx, b.Name, key, ""); err != nil {
-			a.fail(err)
-			return err
-		}
-		header, start, length, ranged := rangeHeader(rt.seed, b.Ordinal, key, size, rt.spec.RangeReadsPct)
-		if ranged {
-			got, err := c.GetObject(ctx, b.Name, key, "", header)
+	a.repeat(func() {
+		_ = a.walk(func(ctx context.Context, i uint64) error {
+			key, err := objstore.Key(rt.spec.KeyLayout, rt.spec.KeyPrefix, i)
 			if err != nil {
+				a.fail(err)
+				return nil
+			}
+			size := objstore.SizeFor(rt.seed, i, rt.mix)
+			ver := latestVersion(rt.spec, b)
+			if _, err := c.HeadObject(ctx, b.Name, key, ""); err != nil {
 				a.fail(err)
 				return err
 			}
-			mm, ok, cmpErr := compareSkip(objstore.PayloadReader(rt.seed, b.Ordinal, key, ver, size), got.Body, start, length)
-			if cmpErr != nil {
-				a.fail(cmpErr)
-				return cmpErr
+			header, start, length, ranged := rangeHeader(rt.seed, b.Ordinal, key, size, rt.spec.RangeReadsPct)
+			if ranged {
+				got, err := c.GetObject(ctx, b.Name, key, "", header)
+				if err != nil {
+					a.fail(err)
+					return err
+				}
+				mm, ok, cmpErr := compareSkip(objstore.PayloadReader(rt.seed, b.Ordinal, key, ver, size), got.Body, start, length)
+				if cmpErr != nil {
+					a.fail(cmpErr)
+					return cmpErr
+				}
+				if !ok {
+					a.mismatch(mismatchOf(key, "", size, mm, "", got.ETag, got.RequestID))
+				}
+			} else {
+				rt.verifyGet(ctx, c, a, b, key, ver, size, "", "", rt.useMultipart(b, size))
 			}
-			if !ok {
-				a.mismatch(mismatchOf(key, "", size, mm, "", got.ETag, got.RequestID))
-			}
-		} else {
-			rt.verifyGet(ctx, c, a, b, key, ver, size, "", "", rt.useMultipart(b, size))
-		}
-		a.ok(1, uint64(size))
-		return nil
+			a.ok(1, uint64(size))
+			return nil
+		})
 	})
 	return nil
 }
@@ -186,6 +194,13 @@ func (rt *runtime) readBucket(ctx context.Context, c *objstore.Client, a *acc) e
 func (rt *runtime) verifyBucket(ctx context.Context, c *objstore.Client, a *acc) error {
 	b := a.bucket
 	_ = a.walk(func(ctx context.Context, i uint64) error {
+		// An index an earlier write phase reported it never wrote is
+		// absent for a reason already on the record. Verifying it would
+		// manufacture a failure out of a fault that was already counted.
+		if a.expectedMissing(i) {
+			a.skippedUnwritten()
+			return nil
+		}
 		key, err := objstore.Key(rt.spec.KeyLayout, rt.spec.KeyPrefix, i)
 		if err != nil {
 			a.fail(err)

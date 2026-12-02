@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -75,6 +77,13 @@ type objectRun struct {
 	backend   objectBackend
 	mu        sync.Mutex
 	usageErr  error
+
+	// unwritten is the per-bucket union, across every write worker, of the
+	// object indices the write phase reported it never got onto the
+	// cluster. The verify phase receives it as an exclusion list so a write
+	// a fault already killed is not reported a second time as a lost
+	// object.
+	unwritten map[string]*objstore.IntervalSet
 }
 
 func runObject(ctx context.Context, cfg *config.Config, client *k8s.Client, collector *report.Collector) error {
@@ -381,8 +390,40 @@ func (o *objectRun) sharded(ctx context.Context, phase, role string) error {
 	for i := 0; i < n; i++ {
 		jobs[i] = waveJob{Worker: i, Workers: n, Buckets: o.buckets}
 	}
-	_, err := o.runWave(ctx, phase, role, jobs, false)
+	results, err := o.runWave(ctx, phase, role, jobs, false)
+	if role == "write" {
+		// Collected even when the wave failed: a write phase that died
+		// partway is exactly the case whose failed writes a later verify
+		// must not re-report as lost objects.
+		o.collectUnwritten(results)
+	}
 	return err
+}
+
+// collectUnwritten unions each write worker's failed-write ranges into the
+// per-bucket exclusion list. Each worker owns a disjoint shard, so the union
+// across workers is the bucket's complete set.
+func (o *objectRun) collectUnwritten(results []report.ObjectResult) {
+	for _, res := range results {
+		if len(res.UnwrittenRanges) == 0 {
+			continue
+		}
+		if o.unwritten == nil {
+			o.unwritten = map[string]*objstore.IntervalSet{}
+		}
+		set := o.unwritten[res.Bucket]
+		if set == nil {
+			set = &objstore.IntervalSet{}
+			o.unwritten[res.Bucket] = set
+		}
+		for _, r := range res.UnwrittenRanges {
+			set.AddRange(r[0], r[1])
+		}
+	}
+	for bucket, set := range o.unwritten {
+		log.Printf("Object workload: bucket %s has %d object(s) the write phase never wrote, in %d range(s); verify will skip them",
+			bucket, set.Count(), set.Len())
+	}
 }
 
 func (o *objectRun) perBucket(ctx context.Context, phase, role string, buckets []bucketBind, cleanupFail bool) error {
@@ -507,6 +548,46 @@ func (o *objectRun) runWave(ctx context.Context, phase, role string, jobs []wave
 	return all, err
 }
 
+// saveEvents splits the NDJSON event stream out of a worker's log into
+// <results-dir>/object-events/<pod>.ndjson. Event lines are the ones with
+// no "type" field, which is what already lets ParseResults ignore them.
+//
+// A failure here is logged, never fatal: losing the event stream must not
+// turn a run that produced real results into a failed one.
+func (o *objectRun) saveEvents(podName, logs string) {
+	if !o.cfg.Tools.Object.Events || o.cfg.Cluster.ResultsDir == "" || logs == "" {
+		return
+	}
+	var events []string
+	for _, line := range strings.Split(logs, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || line[0] != '{' {
+			continue
+		}
+		var probe struct {
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal([]byte(line), &probe); err != nil || probe.Type != "" {
+			continue
+		}
+		events = append(events, line)
+	}
+	if len(events) == 0 {
+		return
+	}
+	dir := filepath.Join(o.cfg.Cluster.ResultsDir, "object-events")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		log.Printf("object events: creating %s: %v", dir, err)
+		return
+	}
+	path := filepath.Join(dir, podName+".ndjson")
+	if err := os.WriteFile(path, []byte(strings.Join(events, "\n")+"\n"), 0o644); err != nil {
+		log.Printf("object events: writing %s: %v", path, err)
+		return
+	}
+	log.Printf("object events: wrote %d event(s) to %s", len(events), path)
+}
+
 func (o *objectRun) runPod(ctx context.Context, phase, role string, job waveJob, cleanupFail bool) ([]report.ObjectResult, error) {
 	spec, mounts, err := o.jobSpec(phase, role, job)
 	if err != nil {
@@ -559,6 +640,7 @@ func (o *objectRun) runPod(ctx context.Context, phase, role string, job waveJob,
 		o.noteUsage(mismatch)
 		return nil, &UsageError{Err: mismatch}
 	}
+	o.saveEvents(podName, logs)
 	infra := k8s.PodInfraReason(pod)
 	results, parseErr := worker.ParseResults(logs)
 	if infra != "" {
@@ -622,10 +704,27 @@ func (o *objectRun) jobSpec(phase, role string, job waveJob) (worker.Spec, []k8s
 			Capabilities: b.Capabilities,
 			ProbeDetail:  b.ProbeDetail,
 		}
+		// Only verify consumes the exclusion list; sending it to every
+		// role would bloat specs a scale run mounts into each pod.
+		if role == "verify" {
+			buckets[i].UnwrittenRanges = o.unwritten[b.Name].Ranges()
+		}
 	}
 	ca := ""
 	if !obj.InsecureTLS {
 		ca = k8s.ServiceCAMount + "/" + k8s.ServiceCAKey
+	}
+	// "-" is the worker's stdout, which the control plane already collects
+	// as pod logs; no extra volume or copy step is involved.
+	eventsPath := ""
+	if obj.Events {
+		eventsPath = "-"
+	}
+	// Only the roles that sustain are given the window. Handing it to
+	// verify or delete would be meaningless at best.
+	duration := config.Duration(0)
+	if role == "write" || role == "read" {
+		duration = obj.Duration
 	}
 	return worker.Spec{
 		SpecVersion:           worker.SpecVersion,
@@ -653,6 +752,9 @@ func (o *objectRun) jobSpec(phase, role string, job waveJob) (worker.Spec, []k8s
 		CAFile:                ca,
 		VersionsPerKey:        obj.VersionsPerKey,
 		ErrorRateThresholdPct: obj.ErrorRateThresholdPct,
+		EventsPath:            eventsPath,
+		EventSampleRate:       obj.EventSampleRate,
+		Duration:              duration,
 		Region:                obj.Region,
 		Provisioning:          obj.Provisioning,
 		Resume:                obj.Resume,

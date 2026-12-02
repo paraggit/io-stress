@@ -52,12 +52,18 @@ type Options struct {
 	MaxRetries  int
 	OpTimeout   time.Duration
 	Stats       *Stats
+	// Events, when set, receives one NDJSON Event per attempt of every S3
+	// call this client makes. Stats collapses a run into totals; the event
+	// stream keeps the time axis needed to line failures up against an
+	// external fault timeline. Nil disables the stream entirely.
+	Events *Emitter
 }
 
 // Client is a path-style S3 client with its own retry counter.
 type Client struct {
 	api        *s3.Client
 	stats      *Stats
+	events     *Emitter
 	maxRetries int
 	opTimeout  time.Duration
 }
@@ -111,13 +117,28 @@ func NewClient(ctx context.Context, opt Options) (*Client, error) {
 	if opt.Stats == nil {
 		opt.Stats = NewStats()
 	}
-	return &Client{api: api, stats: opt.Stats, maxRetries: opt.MaxRetries, opTimeout: opt.OpTimeout}, nil
+	return &Client{api: api, stats: opt.Stats, events: opt.Events, maxRetries: opt.MaxRetries, opTimeout: opt.OpTimeout}, nil
 }
 
 // Stats returns the counters this client records into.
 func (c *Client) Stats() *Stats { return c.stats }
 
+// Events returns the NDJSON event emitter, or nil when the stream is off.
+func (c *Client) Events() *Emitter { return c.events }
+
+// target is the object an attempt was made against. It is carried separately
+// from the op name so an event can name the bucket and key that failed;
+// correlating a fault window against "some PutObject failed" is not useful.
+type target struct {
+	bucket string
+	key    string
+}
+
 func (c *Client) withRetry(ctx context.Context, op string, fn func(context.Context) error) error {
+	return c.withRetryOn(ctx, op, target{}, fn)
+}
+
+func (c *Client) withRetryOn(ctx context.Context, op string, tgt target, fn func(context.Context) error) error {
 	max := c.maxRetries
 	if max < 0 {
 		max = 0
@@ -134,13 +155,16 @@ func (c *Client) withRetry(ctx context.Context, op string, fn func(context.Conte
 		cancel()
 		c.stats.Observe(op, d)
 		if last == nil {
+			c.emit(op, tgt, "ok", nil, d, attempt)
 			return nil
 		}
 		if !retryable(last) || attempt >= max {
 			c.stats.NoteError(apiCode(last), RequestID(last))
+			c.emit(op, tgt, "error", last, d, attempt)
 			return last
 		}
 		c.stats.NoteRetry(apiCode(last), RequestID(last))
+		c.emit(op, tgt, "retry", last, d, attempt)
 		timer := time.NewTimer(backoff(attempt))
 		select {
 		case <-ctx.Done():
@@ -149,6 +173,28 @@ func (c *Client) withRetry(ctx context.Context, op string, fn func(context.Conte
 		case <-timer.C:
 		}
 	}
+}
+
+// emit records one attempt on the event stream. A nil emitter is a no-op, so
+// the control plane and every existing caller pay nothing for this.
+func (c *Client) emit(op string, tgt target, status string, err error, d time.Duration, attempt int) {
+	if c.events == nil {
+		return
+	}
+	ev := Event{
+		Bucket:    tgt.bucket,
+		Key:       tgt.key,
+		Op:        op,
+		Status:    status,
+		LatencyMs: float64(d) / float64(time.Millisecond),
+		Attempt:   attempt,
+	}
+	if err != nil {
+		ev.Code = apiCode(err)
+		ev.HTTP = httpStatus(err)
+		ev.RequestID = RequestID(err)
+	}
+	c.events.Emit(ev)
 }
 
 func (c *Client) callContext(ctx context.Context) (context.Context, context.CancelFunc) {

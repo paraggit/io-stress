@@ -40,6 +40,23 @@ type ObjectResult struct {
 	Mismatches     []Mismatch        `json:"mismatches,omitempty"`
 	MismatchMore   uint64            `json:"mismatchMore,omitempty"`
 	Error          string            `json:"error,omitempty"`
+
+	// UnwrittenRanges are the object indices a write phase knows it never
+	// got onto this bucket, as merged [lo, hi) pairs. A later verify pass
+	// uses them as an exclusion list: a missing object inside a range is a
+	// write that a fault already accounted for, while a missing object
+	// outside one is storage losing an object it acknowledged — the bug
+	// this tool exists to find. Merged ranges keep this proportional to the
+	// number of fault windows rather than the number of objects.
+	UnwrittenRanges [][2]uint64 `json:"unwrittenRanges,omitempty"`
+	// UnwrittenCount is how many indices those ranges cover.
+	UnwrittenCount uint64 `json:"unwrittenCount,omitempty"`
+	// SkippedUnwritten is how many objects a verify pass skipped because
+	// they were on the exclusion list.
+	SkippedUnwritten uint64 `json:"skippedUnwritten,omitempty"`
+	// Generations is how many extra times a sustained write or read role
+	// re-walked its shard. Zero is a single pass.
+	Generations uint64 `json:"generations,omitempty"`
 }
 
 // OpStat is the latency summary for one S3 operation.

@@ -94,6 +94,9 @@ After a run, `summary.json` field `options` is the effective set that was used. 
 | `--object-resume` | `false` | Reuse buckets from `--object-seed`. Requires an object-only run (`run object` or `--object-only`) and does not delete the namespace |
 | `--object-insecure-tls` | `false` | Skip S3 TLS verification (logged) |
 | `--object-force` | `false` | Run the object workload even when the capacity preflight fails |
+| `--object-duration` | `0s` | Hold the write and read phases under load for this long; `0` walks the objects once. Must be less than `--object-phase-timeout`. Verify and delete never sustain, so the run still ends with one quiescent verification |
+| `--object-events` | `false` | Record every S3 call as NDJSON in `<results-dir>/object-events/<pod>.ndjson` |
+| `--object-event-sample` | `0` | Record 1 in N successful S3 calls; errors and retries are always recorded |
 
 ## Recipes
 
