@@ -219,3 +219,34 @@ func sprintfHex(b []byte) string {
 	}
 	return string(out)
 }
+
+func TestPayloadReaderSeeks(t *testing.T) {
+	var seed [32]byte
+	seed[0] = 3
+	want := readAll(t, PayloadReader(seed, 1, "k", 0, 1000))
+	if len(want) != 1000 {
+		t.Fatalf("payload length = %d, want 1000", len(want))
+	}
+	r := PayloadReader(seed, 1, "k", 0, 1000)
+	if _, err := io.CopyN(io.Discard, r, 700); err != nil {
+		t.Fatal(err)
+	}
+	if pos, err := r.Seek(0, io.SeekStart); err != nil || pos != 0 {
+		t.Fatalf("rewind = %d, %v", pos, err)
+	}
+	if got := readAll(t, r); !bytes.Equal(got, want) {
+		t.Fatal("payload after rewind differs from the first read")
+	}
+	if pos, err := r.Seek(250, io.SeekStart); err != nil || pos != 250 {
+		t.Fatalf("seek forward = %d, %v", pos, err)
+	}
+	if got := readAll(t, r); !bytes.Equal(got, want[250:]) {
+		t.Fatal("payload after seeking to 250 differs from the tail of the first read")
+	}
+	if end, err := r.Seek(0, io.SeekEnd); err != nil || end != 1000 {
+		t.Fatalf("seek end = %d, %v", end, err)
+	}
+	if _, err := r.Seek(-1, io.SeekStart); err == nil {
+		t.Fatal("negative seek must fail")
+	}
+}
