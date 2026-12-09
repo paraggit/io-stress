@@ -1,6 +1,7 @@
 package objstore
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net/http"
@@ -235,4 +236,30 @@ func testClient(t *testing.T, endpoint string, retries int) *Client {
 		t.Fatal(err)
 	}
 	return c
+}
+
+// Over plain HTTP, SigV4 hashes the payload and rewinds the body, so the
+// payload stream must be seekable.
+func TestPutObjectStreamsPayloadOverPlainHTTP(t *testing.T) {
+	var got []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got, _ = io.ReadAll(r.Body)
+		w.Header().Set("ETag", `"abc"`)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	var seed [32]byte
+	const size = 4096
+	c := testClient(t, srv.URL, 1)
+	body := func() io.Reader { return PayloadReader(seed, 1, "k", 0, size) }
+	if _, err := c.PutObject(context.Background(), "bkt", "k", size, nil, body); err != nil {
+		t.Fatal(err)
+	}
+	want, err := io.ReadAll(PayloadReader(seed, 1, "k", 0, size))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("server received %d bytes that differ from the payload (%d bytes)", len(got), len(want))
+	}
 }
