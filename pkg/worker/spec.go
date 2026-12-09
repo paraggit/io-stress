@@ -48,6 +48,33 @@ type Spec struct {
 	Region                string              `json:"region"`
 	Provisioning          string              `json:"provisioning"`
 	Resume                bool                `json:"resume"`
+
+	// EventsPath is where this worker writes one NDJSON objstore.Event per
+	// attempted S3 call. Empty disables the stream. "-" writes to the
+	// worker's stdout, which is how an in-cluster run ships the stream out:
+	// the control plane already collects pod logs, so no extra volume or
+	// copy step is needed. Event lines carry no "type" field, so the
+	// control plane's result parser ignores them. Any other value is a file
+	// path, which is what a local run uses.
+	EventsPath string `json:"eventsPath,omitempty"`
+	// EventSampleRate emits 1 in N successful operations. Errors and
+	// retries are never sampled out. Zero or one records everything.
+	EventSampleRate int `json:"eventSampleRate,omitempty"`
+
+	// Duration turns a write or read role into a sustained loop: instead of
+	// walking its shard once, the worker keeps re-walking until this much
+	// time has passed. Zero is a single pass, which is the default and the
+	// pre-existing behaviour.
+	//
+	// Only write and read sustain. Delete cannot, because a concurrent
+	// delete makes an object's existence underivable from the seed, and
+	// verify must not, because it is the quiescent check that runs after
+	// the load stops.
+	//
+	// Rewrites are byte-identical: the payload is a pure function of the
+	// seed, bucket, key and version, so a re-walk overwrites each object
+	// with exactly what it already held and a later verify is unaffected.
+	Duration config.Duration `json:"duration,omitempty"`
 }
 
 // BucketSpec is one bucket the worker may touch. Credentials are read from CredDir.
@@ -61,6 +88,12 @@ type BucketSpec struct {
 	CredDir      string            `json:"credDir"`
 	Capabilities map[string]string `json:"capabilities,omitempty"`
 	ProbeDetail  map[string]string `json:"probeDetail,omitempty"`
+
+	// UnwrittenRanges are object indices an earlier write phase reported it
+	// never wrote to this bucket, as [lo, hi) pairs. A verify role treats
+	// them as an exclusion list so a write a fault already killed is not
+	// re-reported as storage losing an object.
+	UnwrittenRanges [][2]uint64 `json:"unwrittenRanges,omitempty"`
 }
 
 // LoadSpec reads a worker spec and refuses a specVersion the binary does not speak.

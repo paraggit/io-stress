@@ -78,7 +78,7 @@ type KeyError struct {
 // starts the stream over instead of buffering the object.
 func (c *Client) PutObject(ctx context.Context, bucket, key string, size int64, meta map[string]string, body func() io.Reader) (PutResult, error) {
 	var out PutResult
-	err := c.withRetry(ctx, "PutObject", func(ctx context.Context) error {
+	err := c.withRetryOn(ctx, "PutObject", target{bucket, key}, func(ctx context.Context) error {
 		in := &s3.PutObjectInput{
 			Bucket:        aws.String(bucket),
 			Key:           aws.String(key),
@@ -106,7 +106,7 @@ func (c *Client) PutObject(ctx context.Context, bucket, key string, size int64, 
 // value such as "bytes=0-99", or empty for the full object.
 func (c *Client) GetObject(ctx context.Context, bucket, key, versionID, rangeHeader string) (GetResult, error) {
 	var out GetResult
-	err := c.withRetry(ctx, "GetObject", func(ctx context.Context) error {
+	err := c.withRetryOn(ctx, "GetObject", target{bucket, key}, func(ctx context.Context) error {
 		in := &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)}
 		if versionID != "" {
 			in.VersionId = aws.String(versionID)
@@ -135,7 +135,7 @@ func (c *Client) GetObject(ctx context.Context, bucket, key, versionID, rangeHea
 // HeadObject checks size and ETag without the body.
 func (c *Client) HeadObject(ctx context.Context, bucket, key, versionID string) (HeadResult, error) {
 	var out HeadResult
-	err := c.withRetry(ctx, "HeadObject", func(ctx context.Context) error {
+	err := c.withRetryOn(ctx, "HeadObject", target{bucket, key}, func(ctx context.Context) error {
 		in := &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)}
 		if versionID != "" {
 			in.VersionId = aws.String(versionID)
@@ -168,7 +168,7 @@ type ListPage struct {
 // ListObjectsV2 fetches one page. maxKeys <= 0 lets the service pick.
 func (c *Client) ListObjectsV2(ctx context.Context, bucket, prefix, delimiter, token string, maxKeys int32) (ListPage, error) {
 	var page ListPage
-	err := c.withRetry(ctx, "ListObjectsV2", func(ctx context.Context) error {
+	err := c.withRetryOn(ctx, "ListObjectsV2", target{bucket: bucket}, func(ctx context.Context) error {
 		in := &s3.ListObjectsV2Input{Bucket: aws.String(bucket)}
 		if prefix != "" {
 			in.Prefix = aws.String(prefix)
@@ -216,7 +216,7 @@ type VersionPage struct {
 // ListObjectVersions fetches one page of versions and delete markers.
 func (c *Client) ListObjectVersions(ctx context.Context, bucket, prefix, keyMarker, verMarker string, maxKeys int32) (VersionPage, error) {
 	var page VersionPage
-	err := c.withRetry(ctx, "ListObjectVersions", func(ctx context.Context) error {
+	err := c.withRetryOn(ctx, "ListObjectVersions", target{bucket: bucket}, func(ctx context.Context) error {
 		in := &s3.ListObjectVersionsInput{Bucket: aws.String(bucket)}
 		if prefix != "" {
 			in.Prefix = aws.String(prefix)
@@ -259,7 +259,7 @@ func (c *Client) ListObjectVersions(ctx context.Context, bucket, prefix, keyMark
 
 // DeleteObject removes the current version (or the version id, when set).
 func (c *Client) DeleteObject(ctx context.Context, bucket, key, versionID string) error {
-	return c.withRetry(ctx, "DeleteObject", func(ctx context.Context) error {
+	return c.withRetryOn(ctx, "DeleteObject", target{bucket, key}, func(ctx context.Context) error {
 		in := &s3.DeleteObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)}
 		if versionID != "" {
 			in.VersionId = aws.String(versionID)
@@ -290,7 +290,7 @@ func (c *Client) DeleteKeys(ctx context.Context, bucket string, ids []ObjectID) 
 			}
 		}
 		var pageErrs []KeyError
-		err := c.withRetry(ctx, "DeleteObjects", func(ctx context.Context) error {
+		err := c.withRetryOn(ctx, "DeleteObjects", target{bucket: bucket}, func(ctx context.Context) error {
 			res, err := c.api.DeleteObjects(ctx, &s3.DeleteObjectsInput{
 				Bucket: aws.String(bucket),
 				Delete: &types.Delete{Objects: objs, Quiet: aws.Bool(false)},
@@ -329,7 +329,7 @@ func splitID(packed string) (string, string, bool) {
 // CopyObject server-side copies sourceKey onto destKey in the same bucket.
 func (c *Client) CopyObject(ctx context.Context, bucket, sourceKey, destKey string) (PutResult, error) {
 	var out PutResult
-	err := c.withRetry(ctx, "CopyObject", func(ctx context.Context) error {
+	err := c.withRetryOn(ctx, "CopyObject", target{bucket, destKey}, func(ctx context.Context) error {
 		src := url.PathEscape(bucket) + "/" + encodeKey(sourceKey)
 		res, err := c.api.CopyObject(ctx, &s3.CopyObjectInput{
 			Bucket:     aws.String(bucket),
@@ -357,7 +357,7 @@ func encodeKey(key string) string {
 
 // CreateBucket creates one bucket. BucketAlreadyExists is returned as-is.
 func (c *Client) CreateBucket(ctx context.Context, bucket string) error {
-	return c.withRetry(ctx, "CreateBucket", func(ctx context.Context) error {
+	return c.withRetryOn(ctx, "CreateBucket", target{bucket: bucket}, func(ctx context.Context) error {
 		_, err := c.api.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String(bucket)})
 		return err
 	})
@@ -365,7 +365,7 @@ func (c *Client) CreateBucket(ctx context.Context, bucket string) error {
 
 // DeleteBucket removes an empty bucket. BucketNotEmpty is returned as-is.
 func (c *Client) DeleteBucket(ctx context.Context, bucket string) error {
-	return c.withRetry(ctx, "DeleteBucket", func(ctx context.Context) error {
+	return c.withRetryOn(ctx, "DeleteBucket", target{bucket: bucket}, func(ctx context.Context) error {
 		_, err := c.api.DeleteBucket(ctx, &s3.DeleteBucketInput{Bucket: aws.String(bucket)})
 		return err
 	})
@@ -373,7 +373,7 @@ func (c *Client) DeleteBucket(ctx context.Context, bucket string) error {
 
 // PutBucketVersioning enables versioning on the bucket.
 func (c *Client) PutBucketVersioning(ctx context.Context, bucket string) error {
-	return c.withRetry(ctx, "PutBucketVersioning", func(ctx context.Context) error {
+	return c.withRetryOn(ctx, "PutBucketVersioning", target{bucket: bucket}, func(ctx context.Context) error {
 		_, err := c.api.PutBucketVersioning(ctx, &s3.PutBucketVersioningInput{
 			Bucket: aws.String(bucket),
 			VersioningConfiguration: &types.VersioningConfiguration{
@@ -387,7 +387,7 @@ func (c *Client) PutBucketVersioning(ctx context.Context, bucket string) error {
 // GetBucketVersioning returns the raw status string (Enabled, Suspended, or empty).
 func (c *Client) GetBucketVersioning(ctx context.Context, bucket string) (string, error) {
 	var status string
-	err := c.withRetry(ctx, "GetBucketVersioning", func(ctx context.Context) error {
+	err := c.withRetryOn(ctx, "GetBucketVersioning", target{bucket: bucket}, func(ctx context.Context) error {
 		res, err := c.api.GetBucketVersioning(ctx, &s3.GetBucketVersioningInput{Bucket: aws.String(bucket)})
 		if err != nil {
 			return err
@@ -409,7 +409,7 @@ type MultipartResult struct {
 // from a fresh body factory.
 func (c *Client) UploadMultipart(ctx context.Context, bucket, key string, size, partSize int64, meta map[string]string, body func() io.Reader) (MultipartResult, error) {
 	var out MultipartResult
-	err := c.withRetry(ctx, "Multipart", func(ctx context.Context) error {
+	err := c.withRetryOn(ctx, "Multipart", target{bucket, key}, func(ctx context.Context) error {
 		res, err := c.uploadMultipartOnce(ctx, bucket, key, size, partSize, meta, body())
 		if err != nil {
 			return err
@@ -487,7 +487,7 @@ func (c *Client) uploadMultipartOnce(ctx context.Context, bucket, key string, si
 // AbortMultipart creates an upload, aborts it, and returns the upload id.
 func (c *Client) AbortMultipart(ctx context.Context, bucket, key string) (string, error) {
 	var uploadID string
-	err := c.withRetry(ctx, "AbortMultipartUpload", func(ctx context.Context) error {
+	err := c.withRetryOn(ctx, "AbortMultipartUpload", target{bucket, key}, func(ctx context.Context) error {
 		created, err := c.api.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{
 			Bucket: aws.String(bucket), Key: aws.String(key),
 		})
@@ -506,7 +506,7 @@ func (c *Client) AbortMultipart(ctx context.Context, bucket, key string) (string
 // ListMultipartUploads returns upload ids currently open for the bucket.
 func (c *Client) ListMultipartUploads(ctx context.Context, bucket, prefix string) ([]string, error) {
 	var ids []string
-	err := c.withRetry(ctx, "ListMultipartUploads", func(ctx context.Context) error {
+	err := c.withRetryOn(ctx, "ListMultipartUploads", target{bucket: bucket}, func(ctx context.Context) error {
 		ids = nil
 		var marker *string
 		for {

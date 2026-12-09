@@ -278,6 +278,9 @@ func addRunFlags(fs *pflag.FlagSet, mode runFlagMode) {
 	fs.Bool("object-resume", false, "Reuse buckets from --object-seed; requires an object-only run and does not delete the namespace")
 	fs.Bool("object-insecure-tls", obj.InsecureTLS, "Skip S3 TLS verification (logged)")
 	fs.Bool("object-force", obj.Force, "Run the object workload even when the capacity preflight fails")
+	fs.Duration("object-duration", obj.Duration.Duration(), "Hold the write and read phases under load for this long; 0 walks the objects once")
+	fs.Bool("object-events", obj.Events, "Record every S3 call as NDJSON in the results directory")
+	fs.Int("object-event-sample", obj.EventSampleRate, "Record 1 in N successful S3 calls; errors and retries are always recorded")
 
 	switch mode {
 	case runFlagsFIO:

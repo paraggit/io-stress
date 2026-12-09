@@ -340,6 +340,31 @@ const objectExamples = `# Short run: 2 buckets, 500 objects, full verify, no PVC
 # Skip S3 TLS verification. The skip is logged
 ./odf-io-stress run object --object-profile smoke --object-insecure-tls
 
+# Hold NooBaa under object IO for 30 minutes, then verify every object.
+# Break the cluster from another terminal while this runs; verify is
+# quiescent and runs after the load stops
+./odf-io-stress run object noobaa --object-duration 30m \
+  --results-dir results/noobaa-sustained
+
+# The same run, recording every S3 call so the failures can be lined up
+# against when the faults were injected
+./odf-io-stress run object noobaa --object-duration 30m --object-events \
+  --results-dir results/noobaa-fault-window
+
+# A long scale run: record every error and retry, but only 1 in 100
+# successes, so the stream stays a manageable size
+./odf-io-stress run object noobaa --object-profile scale \
+  --object-duration 4h --object-events --object-event-sample 100 \
+  --results-dir results/noobaa-scale
+
+# Load only, keeping the buckets, then verify them in a separate run.
+# Copy object-seed from the first summary
+./odf-io-stress run object noobaa --object-duration 10m \
+  --object-phases create,write,read --no-cleanup \
+  --results-dir results/noobaa-load
+./odf-io-stress run object --object-resume --object-seed <seed> \
+  --object-phases verify --results-dir results/noobaa-check
+
 # From a config file; flags still override
 ./odf-io-stress run object --config odf-io-stress.yaml --object-profile smoke
 ./odf-io-stress run object --config odf-io-stress.yaml \

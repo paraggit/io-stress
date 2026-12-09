@@ -69,6 +69,18 @@ type Object struct {
 	MaxRetries            int       `yaml:"max_retries" json:"max_retries"`
 	ErrorRateThresholdPct float64   `yaml:"error_rate_threshold_pct" json:"error_rate_threshold_pct"`
 	CapacityPreflight     bool      `yaml:"capacity_preflight" json:"capacity_preflight"`
+
+	// Duration holds the write and read phases under sustained load for
+	// this long instead of walking the objects once. Zero is a single
+	// pass. Verify and delete never sustain, so a run that sets this still
+	// ends with one quiescent verification of every object.
+	Duration Duration `yaml:"duration,omitempty" json:"duration,omitempty"`
+	// Events records every attempted S3 call as one line of NDJSON on the
+	// worker's stdout, collected into the results directory.
+	Events bool `yaml:"events,omitempty" json:"events,omitempty"`
+	// EventSampleRate records 1 in N successful operations. Errors and
+	// retries are always recorded. Zero or one records everything.
+	EventSampleRate int `yaml:"event_sample_rate,omitempty" json:"event_sample_rate,omitempty"`
 }
 
 // SizeWeight is one bucket of the deterministic size mix. Weight is relative.
@@ -279,6 +291,16 @@ func validateObject(cfg *Config) error {
 	}
 	if o.OBCDeleteTimeout.Duration() <= 0 {
 		return fmt.Errorf("object obc_delete_timeout must be > 0")
+	}
+	if o.Duration.Duration() < 0 {
+		return fmt.Errorf("object duration must not be negative, got %v", o.Duration.Duration())
+	}
+	if o.Duration.Duration() > 0 && o.Duration.Duration() >= o.PhaseTimeout.Duration() {
+		return fmt.Errorf("object duration %v must be less than phase_timeout %v, or the sustained phase is killed before it finishes",
+			o.Duration.Duration(), o.PhaseTimeout.Duration())
+	}
+	if o.EventSampleRate < 0 {
+		return fmt.Errorf("object event_sample_rate must not be negative, got %d", o.EventSampleRate)
 	}
 	if strings.TrimSpace(o.Seed) != "" {
 		if err := validateSeedHex(o.Seed); err != nil {

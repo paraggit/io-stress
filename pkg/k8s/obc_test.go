@@ -96,3 +96,84 @@ func TestWorkerPodRunsToCompletion(t *testing.T) {
 		t.Fatal("evicted pod should be infra")
 	}
 }
+
+func TestPurgeOBCsStripsStuckFinalizers(t *testing.T) {
+	obj := &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "objectbucket.io/v1alpha1",
+		"kind":       "ObjectBucketClaim",
+		"metadata": map[string]interface{}{
+			"name":       "stuck",
+			"namespace":  "ns",
+			"finalizers": []interface{}{"objectbucket.io/finalizer"},
+		},
+		"spec": map[string]interface{}{"bucketName": "stuck"},
+	}}
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		OBCGVR: "ObjectBucketClaimList",
+		OBGVR:  "ObjectBucketList",
+	}, obj)
+	c := &Client{Clientset: k8sfake.NewSimpleClientset(), Dynamic: dyn}
+	if _, _, err := PurgeOBCs(context.Background(), c, "ns", 100*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	got, err := GetOBC(context.Background(), c, "ns", "stuck")
+	if err == nil {
+		if fins := got.GetFinalizers(); len(fins) != 0 {
+			t.Fatalf("finalizers not removed: %v", fins)
+		}
+	}
+}
+
+func TestPurgeOBCsEmptyNamespace(t *testing.T) {
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		OBCGVR: "ObjectBucketClaimList",
+	})
+	c := &Client{Clientset: k8sfake.NewSimpleClientset(), Dynamic: dyn}
+	if _, _, err := PurgeOBCs(context.Background(), c, "ns", time.Second); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStopObjectWorkersDeletesPodsAndSpecs(t *testing.T) {
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "w0", Namespace: "ns", Labels: map[string]string{"component": "object-worker"}}}
+	other := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "fio", Namespace: "ns"}}
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "w0", Namespace: "ns"}}
+	c := &Client{Clientset: k8sfake.NewSimpleClientset(pod, other, cm)}
+	left, err := StopObjectWorkers(context.Background(), c, "ns", time.Second)
+	if err != nil || len(left) != 0 {
+		t.Fatalf("left=%v err=%v", left, err)
+	}
+	if _, err := c.Clientset.CoreV1().Pods("ns").Get(context.Background(), "fio", metav1.GetOptions{}); err != nil {
+		t.Fatalf("non-worker pod must be kept: %v", err)
+	}
+	if _, err := c.Clientset.CoreV1().ConfigMaps("ns").Get(context.Background(), "w0", metav1.GetOptions{}); err == nil {
+		t.Fatal("worker spec configmap should be deleted")
+	}
+}
+
+func TestVerifyClaimDataGoneDeletesLeftovers(t *testing.T) {
+	c := &Client{Clientset: k8sfake.NewSimpleClientset(
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "b1", Namespace: "ns"}},
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "b1", Namespace: "ns"}},
+	)}
+	left, err := VerifyClaimDataGone(context.Background(), c, "ns", []string{"b1"}, 100*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(left) != 2 {
+		t.Fatalf("left = %v", left)
+	}
+	res, err := NamespaceResiduals(context.Background(), &Client{Clientset: c.Clientset, Dynamic: dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{OBCGVR: "ObjectBucketClaimList"})}, "ns")
+	if err != nil || len(res) != 0 {
+		t.Fatalf("residuals = %v err=%v", res, err)
+	}
+}
+
+func TestWaitObjectBucketsGone(t *testing.T) {
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{OBGVR: "ObjectBucketList"})
+	c := &Client{Clientset: k8sfake.NewSimpleClientset(), Dynamic: dyn}
+	left, err := WaitObjectBucketsGone(context.Background(), c, []string{"obc-ns-b1"}, time.Second)
+	if err != nil || len(left) != 0 {
+		t.Fatalf("left=%v err=%v", left, err)
+	}
+}
