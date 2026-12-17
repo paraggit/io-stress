@@ -19,6 +19,10 @@ func TestExampleWorkloadPrintsCatalog(t *testing.T) {
 		{name: "object", args: []string{"example", "object"}, want: objectExamples},
 		{name: "workload fio", args: []string{"example", "workload", "fio"}, want: fioExamples},
 		{name: "workload object", args: []string{"example", "workload", "object"}, want: objectExamples},
+		{name: "snapshot-lifecycle", args: []string{"example", "snapshot-lifecycle"}, want: snapshotLifecycleExamples},
+		{name: "clone-lifecycle", args: []string{"example", "clone-lifecycle"}, want: cloneLifecycleExamples},
+		{name: "test snapshot-lifecycle", args: []string{"example", "test", "snapshot-lifecycle"}, want: snapshotLifecycleExamples},
+		{name: "test clone-lifecycle", args: []string{"example", "test", "clone-lifecycle"}, want: cloneLifecycleExamples},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -38,6 +42,17 @@ func TestExampleWorkloadWithNoNamePrintsBoth(t *testing.T) {
 	}
 	if strings.Contains(got, "schemaVersion") || strings.Contains(got, "accepts 1 arg") {
 		t.Fatalf("missing workload name returned an agent error:\n%s", got)
+	}
+}
+
+func TestExampleTestWithNoNamePrintsBoth(t *testing.T) {
+	got := runExample(t, []string{"example", "test"})
+	want := "# snapshot-lifecycle\n" + snapshotLifecycleExamples + "# clone-lifecycle\n" + cloneLifecycleExamples
+	if got != want {
+		t.Fatalf("stdout:\n%s\nwant:\n%s", got, want)
+	}
+	if strings.Contains(got, "schemaVersion") || strings.Contains(got, "accepts 1 arg") {
+		t.Fatalf("missing test name returned an agent error:\n%s", got)
 	}
 }
 
@@ -369,4 +384,66 @@ const objectExamples = `# Short run: 2 buckets, 500 objects, full verify, no PVC
 ./odf-io-stress run object --config odf-io-stress.yaml --object-profile smoke
 ./odf-io-stress run object --config odf-io-stress.yaml \
   --object-image quay.io/my-org/odf-io-stress:dev
+`
+
+const snapshotLifecycleExamples = `# Default snapshot lifecycle run (depth 1, 10 iterations)
+./odf-io-stress run test snapshot-lifecycle
+
+# Configure snapshot chain depth
+./odf-io-stress run test snapshot-lifecycle --depth 4
+
+# Configure the number of iterations
+./odf-io-stress run test snapshot-lifecycle --run-loop 10
+
+# Configure both depth and iterations
+./odf-io-stress run test snapshot-lifecycle --depth 4 --run-loop 10
+
+# Preview manifests without creating resources
+./odf-io-stress run test snapshot-lifecycle --depth 4 --run-loop 2 --dry-run
+
+# Custom VolumeSnapshotClass
+./odf-io-stress run test snapshot-lifecycle --snapshot-class ocs-storagecluster-rbdplugin-snapclass --depth 2
+
+# Custom StorageClass and PVC size
+./odf-io-stress run test snapshot-lifecycle --rbd-storage-class ocs-storagecluster-ceph-rbd --pvc-size 20Gi --depth 2
+
+# Keep resources after the run (no cleanup)
+./odf-io-stress run test snapshot-lifecycle --no-cleanup --depth 2 --run-loop 1
+
+# Custom namespace and prefix
+./odf-io-stress run test snapshot-lifecycle --namespace io-stress-lab --prefix lab-snap --depth 2
+
+# Specify results directory
+./odf-io-stress run test snapshot-lifecycle --depth 4 --run-loop 10 --results-dir results/snapshot-lifecycle
+`
+
+const cloneLifecycleExamples = `# Default clone lifecycle run (depth 1, 10 iterations)
+./odf-io-stress run test clone-lifecycle
+
+# Configure clone chain depth
+./odf-io-stress run test clone-lifecycle --depth 4
+
+# Configure the number of iterations
+./odf-io-stress run test clone-lifecycle --run-loop 10
+
+# Configure both depth and iterations
+./odf-io-stress run test clone-lifecycle --depth 4 --run-loop 10
+
+# Preview manifests without creating resources
+./odf-io-stress run test clone-lifecycle --depth 4 --run-loop 2 --dry-run
+
+# Custom StorageClass and PVC size
+./odf-io-stress run test clone-lifecycle --rbd-storage-class ocs-storagecluster-ceph-rbd --pvc-size 20Gi --depth 2
+
+# Keep resources after the run (no cleanup)
+./odf-io-stress run test clone-lifecycle --no-cleanup --depth 2 --run-loop 1
+
+# Custom namespace and prefix
+./odf-io-stress run test clone-lifecycle --namespace io-stress-lab --prefix lab-clone --depth 2
+
+# Custom timeouts for clone Bound and pod Ready waits
+./odf-io-stress run test clone-lifecycle --timeout 10m --clone-timeout 30m --depth 3
+
+# Specify results directory
+./odf-io-stress run test clone-lifecycle --depth 4 --run-loop 10 --results-dir results/clone-lifecycle
 `

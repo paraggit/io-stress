@@ -3,6 +3,7 @@ package k8s
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -102,11 +103,26 @@ func DetectSnapshotClass(ctx context.Context, c *Client, csiDriver string) (stri
 	}
 	for _, item := range list.Items {
 		driver, _, _ := unstructured.NestedString(item.Object, "driver")
-		if driver == csiDriver {
+		if driver == csiDriver || strings.HasSuffix(driver, "."+csiDriver) || strings.Contains(driver, csiDriver) {
 			return item.GetName(), nil
 		}
 	}
 	return "", fmt.Errorf("no VolumeSnapshotClass found for driver %s", csiDriver)
+}
+
+func DetectAnySnapshotClass(ctx context.Context, c *Client) (string, error) {
+	dc, err := dynamicClient(c)
+	if err != nil {
+		return "", err
+	}
+	list, err := dc.Resource(snapshotClassGVR).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return "", fmt.Errorf("list snapshot classes: %w", err)
+	}
+	if len(list.Items) > 0 {
+		return list.Items[0].GetName(), nil
+	}
+	return "", fmt.Errorf("no VolumeSnapshotClass found in cluster")
 }
 
 func DeleteSnapshot(ctx context.Context, c *Client, namespace, name string) error {

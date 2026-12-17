@@ -265,3 +265,68 @@ var workloadExamples = map[string]string{
   --object-image quay.io/my-org/odf-io-stress:dev
 `,
 }
+
+// testExamples are the run lines printed by `example test snapshot-lifecycle` and `example test clone-lifecycle`.
+// They do not touch the cluster.
+var testExamples = map[string]string{
+	"snapshot-lifecycle": `# Default snapshot lifecycle run (depth 1, 10 iterations)
+./odf-io-stress run test snapshot-lifecycle
+
+# Configure snapshot chain depth
+./odf-io-stress run test snapshot-lifecycle --depth 4
+
+# Configure the number of iterations
+./odf-io-stress run test snapshot-lifecycle --run-loop 10
+
+# Configure both depth and iterations
+./odf-io-stress run test snapshot-lifecycle --depth 4 --run-loop 10
+
+# Preview manifests without creating resources
+./odf-io-stress run test snapshot-lifecycle --depth 4 --run-loop 2 --dry-run
+
+# Custom VolumeSnapshotClass
+./odf-io-stress run test snapshot-lifecycle --snapshot-class ocs-storagecluster-rbdplugin-snapclass --depth 2
+
+# Custom StorageClass and PVC size
+./odf-io-stress run test snapshot-lifecycle --rbd-storage-class ocs-storagecluster-ceph-rbd --pvc-size 20Gi --depth 2
+
+# Keep resources after the run (no cleanup)
+./odf-io-stress run test snapshot-lifecycle --no-cleanup --depth 2 --run-loop 1
+
+# Custom namespace and prefix
+./odf-io-stress run test snapshot-lifecycle --namespace io-stress-lab --prefix lab-snap --depth 2
+
+# Specify results directory
+./odf-io-stress run test snapshot-lifecycle --depth 4 --run-loop 10 --results-dir results/snapshot-lifecycle
+`,
+	"clone-lifecycle": `# Default clone lifecycle run (depth 1, 10 iterations)
+./odf-io-stress run test clone-lifecycle
+
+# Configure clone chain depth
+./odf-io-stress run test clone-lifecycle --depth 4
+
+# Configure the number of iterations
+./odf-io-stress run test clone-lifecycle --run-loop 10
+
+# Configure both depth and iterations
+./odf-io-stress run test clone-lifecycle --depth 4 --run-loop 10
+
+# Preview manifests without creating resources
+./odf-io-stress run test clone-lifecycle --depth 4 --run-loop 2 --dry-run
+
+# Custom StorageClass and PVC size
+./odf-io-stress run test clone-lifecycle --rbd-storage-class ocs-storagecluster-ceph-rbd --pvc-size 20Gi --depth 2
+
+# Keep resources after the run (no cleanup)
+./odf-io-stress run test clone-lifecycle --no-cleanup --depth 2 --run-loop 1
+
+# Custom namespace and prefix
+./odf-io-stress run test clone-lifecycle --namespace io-stress-lab --prefix lab-clone --depth 2
+
+# Custom timeouts for clone Bound and pod Ready waits
+./odf-io-stress run test clone-lifecycle --timeout 10m --clone-timeout 30m --depth 3
+
+# Specify results directory
+./odf-io-stress run test clone-lifecycle --depth 4 --run-loop 10 --results-dir results/clone-lifecycle
+`,
+}

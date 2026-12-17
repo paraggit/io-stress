@@ -47,6 +47,8 @@ func usedRunOptions(cfg *config.Config, configPath, recipe string) report.UsedOp
 		MaxParallelProvision: cfg.Cluster.MaxParallelProvision,
 		Sequential:           !cfg.Tools.FIO.Parallel,
 		AppType:              append([]string(nil), cfg.Cluster.AppTypes...),
+		Depth:                cfg.Cluster.Depth,
+		RunLoop:              cfg.Cluster.RunLoop,
 	}
 	if cfg.Cluster.RBD.NumPVC == cfg.Cluster.CephFS.NumPVC {
 		opts.NumPVC = cfg.Cluster.RBD.NumPVC

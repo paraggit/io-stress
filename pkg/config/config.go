@@ -34,6 +34,8 @@ type Cluster struct {
 	SustainRuntime       int      `yaml:"sustain_runtime" json:"sustain_runtime"`
 	SeedSize             string   `yaml:"seed_size" json:"seed_size"`
 	AppTypes             []string `yaml:"app_types,omitempty" json:"app_types,omitempty"`
+	Depth                int      `yaml:"depth,omitempty" json:"depth,omitempty"`
+	RunLoop              int      `yaml:"run_loop,omitempty" json:"run_loop,omitempty"`
 }
 
 type Backend struct {
@@ -97,6 +99,8 @@ func NewDefault() *Config {
 			SustainRuntime:       180,
 			MaxParallelProvision: 4,
 			SeedSize:             "512m",
+			Depth:                1,
+			RunLoop:              10,
 		},
 		Tools: Tools{
 			FIO: FIO{
@@ -154,6 +158,12 @@ func Validate(cfg *Config) error {
 	}
 	if cfg.Cluster.SeedSize == "" {
 		return fmt.Errorf("seed-size must not be empty")
+	}
+	if cfg.Cluster.Depth < 1 {
+		cfg.Cluster.Depth = 1
+	}
+	if cfg.Cluster.RunLoop < 1 {
+		cfg.Cluster.RunLoop = 10
 	}
 	// Standard suites are used only when app_types is empty. The common-pattern
 	// rule applies only when the object workload is disabled.

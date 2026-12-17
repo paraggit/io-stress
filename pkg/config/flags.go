@@ -114,6 +114,12 @@ func ApplyChangedFlags(fs *pflag.FlagSet, cfg *Config) error {
 	get("snapshot-class", func() {
 		cfg.Cluster.SnapshotClass, err = fs.GetString("snapshot-class")
 	})
+	get("depth", func() {
+		cfg.Cluster.Depth, err = fs.GetInt("depth")
+	})
+	get("run-loop", func() {
+		cfg.Cluster.RunLoop, err = fs.GetInt("run-loop")
+	})
 	get("sustain-runtime", func() {
 		cfg.Cluster.SustainRuntime, err = fs.GetInt("sustain-runtime")
 	})
