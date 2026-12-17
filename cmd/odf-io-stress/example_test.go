@@ -398,6 +398,9 @@ const snapshotLifecycleExamples = `# Default snapshot lifecycle run (depth 1, 10
 # Configure both depth and iterations
 ./odf-io-stress run test snapshot-lifecycle --depth 4 --run-loop 10
 
+# Configure parallel snapshot operations
+./odf-io-stress run test snapshot-lifecycle --depth 4 --run-loop 10 --count 4
+
 # Preview manifests without creating resources
 ./odf-io-stress run test snapshot-lifecycle --depth 4 --run-loop 2 --dry-run
 
@@ -428,6 +431,9 @@ const cloneLifecycleExamples = `# Default clone lifecycle run (depth 1, 10 itera
 
 # Configure both depth and iterations
 ./odf-io-stress run test clone-lifecycle --depth 4 --run-loop 10
+
+# Configure parallel clone operations
+./odf-io-stress run test clone-lifecycle --depth 4 --run-loop 10 --count 4
 
 # Preview manifests without creating resources
 ./odf-io-stress run test clone-lifecycle --depth 4 --run-loop 2 --dry-run

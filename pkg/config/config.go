@@ -36,6 +36,7 @@ type Cluster struct {
 	AppTypes             []string `yaml:"app_types,omitempty" json:"app_types,omitempty"`
 	Depth                int      `yaml:"depth,omitempty" json:"depth,omitempty"`
 	RunLoop              int      `yaml:"run_loop,omitempty" json:"run_loop,omitempty"`
+	Count                int      `yaml:"count,omitempty" json:"count,omitempty"`
 }
 
 type Backend struct {
@@ -101,6 +102,7 @@ func NewDefault() *Config {
 			SeedSize:             "512m",
 			Depth:                1,
 			RunLoop:              10,
+			Count:                1,
 		},
 		Tools: Tools{
 			FIO: FIO{
@@ -164,6 +166,9 @@ func Validate(cfg *Config) error {
 	}
 	if cfg.Cluster.RunLoop < 1 {
 		cfg.Cluster.RunLoop = 10
+	}
+	if cfg.Cluster.Count < 1 {
+		cfg.Cluster.Count = 1
 	}
 	// Standard suites are used only when app_types is empty. The common-pattern
 	// rule applies only when the object workload is disabled.

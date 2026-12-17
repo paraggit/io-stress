@@ -158,6 +158,26 @@ func TestRunCommandSelectsWorkload(t *testing.T) {
 			t.Fatalf("depth = %d, runLoop = %d, want depth=4, runLoop=10", cfg.Cluster.Depth, cfg.Cluster.RunLoop)
 		}
 	})
+
+	t.Run("test snapshot-lifecycle with count", func(t *testing.T) {
+		cfg, testType := mustParseTestRun(t, "run", "test", "snapshot-lifecycle", "--count", "5")
+		if testType != "snapshot-lifecycle" {
+			t.Fatalf("testType = %q, want snapshot-lifecycle", testType)
+		}
+		if cfg.Cluster.Count != 5 {
+			t.Fatalf("count = %d, want count=5", cfg.Cluster.Count)
+		}
+	})
+
+	t.Run("test clone-lifecycle with count shorthand", func(t *testing.T) {
+		cfg, testType := mustParseTestRun(t, "run", "test", "clone-lifecycle", "-c", "3")
+		if testType != "clone-lifecycle" {
+			t.Fatalf("testType = %q, want clone-lifecycle", testType)
+		}
+		if cfg.Cluster.Count != 3 {
+			t.Fatalf("count = %d, want count=3", cfg.Cluster.Count)
+		}
+	})
 }
 
 func TestRunCommandRejectsBadWorkloadWords(t *testing.T) {

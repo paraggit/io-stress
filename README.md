@@ -756,7 +756,17 @@ You can test deep snapshot chains and clone chains over multiple iterations:
 
 # Clone lifecycle test: chain of 4 clones with data verification, repeated 10 times
 ./odf-io-stress run test clone-lifecycle --depth 4 --run-loop 10
+
+# Configure parallel snapshot/clone operations with --count
+./odf-io-stress run test snapshot-lifecycle --depth 4 --run-loop 10 --count 4
+./odf-io-stress run test clone-lifecycle --depth 4 --run-loop 10 --count 4
 ```
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `--depth` | `1` | Number of snapshot/clone levels in the chain. Each new snapshot or clone is created from the previous one. |
+| `--run-loop` | `10` | Number of times the complete lifecycle operation should be repeated. |
+| `-c, --count` | `1` | Number of parallel snapshot or clone operations configured. |
 
 - **Snapshot Lifecycle**:
   1. Creates a source PVC and seeds it with data.
