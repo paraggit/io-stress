@@ -83,6 +83,8 @@ type UsedOptions struct {
 	MaxParallelProvision int      `json:"max-parallel-provision"`
 	Sequential           bool     `json:"sequential"`
 	AppType              []string `json:"app-type,omitempty"`
+	Depth                int      `json:"depth,omitempty"`
+	RunLoop              int      `json:"run-loop,omitempty"`
 
 	Object                 bool   `json:"object,omitempty"`
 	ObjectOnly             bool   `json:"object-only,omitempty"`

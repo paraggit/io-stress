@@ -97,19 +97,19 @@ func newRootCmd() *cobra.Command {
 		Use:                   "example",
 		Short:                 "Print run examples",
 		Long:                  "Print run examples. Does not touch the cluster.",
-		Example:               "  odf-io-stress example workload\n  odf-io-stress example workload fio\n  odf-io-stress example workload object\n  odf-io-stress example fio\n  odf-io-stress example object",
+		Example:               "  odf-io-stress example workload\n  odf-io-stress example workload fio\n  odf-io-stress example workload object\n  odf-io-stress example fio\n  odf-io-stress example object\n  odf-io-stress example test\n  odf-io-stress example test snapshot-lifecycle\n  odf-io-stress example test clone-lifecycle",
 		Args:                  cobra.NoArgs,
 		DisableFlagsInUseLine: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return cmd.Help()
 		},
 	}
-	// Show the two real invocations. The default template only says "[command]".
+	// Show the real invocations. The default template only says "[command]".
 	exampleCmd.SetUsageTemplate(`Usage:
 {{.Example}}{{if .HasAvailableSubCommands}}{{$cmds := .Commands}}
 
 Available Commands:{{range $cmds}}{{if .IsAvailableCommand}}
-  {{rpad .Name .NamePadding }} {{.Short}}{{end}}{{end}}{{end}}{{if .HasAvailableLocalFlags}}
+		{{rpad .Name .NamePadding }} {{.Short}}{{end}}{{end}}{{end}}{{if .HasAvailableLocalFlags}}
 
 Flags:
 {{.LocalFlags.FlagUsages | trimTrailingWhitespaces}}{{end}}
@@ -130,10 +130,33 @@ Flags:
 			return printWorkloadExamples(cmd.OutOrStdout(), name)
 		},
 	}
+	testExampleCmd := &cobra.Command{
+		Use:           "test [snapshot-lifecycle|clone-lifecycle]",
+		Short:         "Print snapshot-lifecycle or clone-lifecycle run examples",
+		Long:          "Print snapshot-lifecycle or clone-lifecycle run examples. Does not touch the cluster.",
+		Example:       "  odf-io-stress example test\n  odf-io-stress example test snapshot-lifecycle\n  odf-io-stress example test clone-lifecycle",
+		SilenceErrors: true,
+		Args:          cobra.MaximumNArgs(1),
+		ValidArgs:     []string{"snapshot-lifecycle", "clone-lifecycle"},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			name := ""
+			if len(args) == 1 {
+				name = args[0]
+			}
+			return printTestExamples(cmd.OutOrStdout(), name)
+		},
+	}
+	testExampleCmd.AddCommand(
+		newTestExampleCmd("snapshot-lifecycle", "Print snapshot-lifecycle run examples"),
+		newTestExampleCmd("clone-lifecycle", "Print clone-lifecycle run examples"),
+	)
 	exampleCmd.AddCommand(
 		workloadCmd,
 		newExampleCmd("fio", "Print FIO run examples"),
 		newExampleCmd("object", "Print object run examples"),
+		testExampleCmd,
+		newTestExampleCmd("snapshot-lifecycle", "Print snapshot-lifecycle run examples"),
+		newTestExampleCmd("clone-lifecycle", "Print clone-lifecycle run examples"),
 	)
 
 	rootCmd.AddCommand(runCmd, genCmd, optCmd, workerCmd, exampleCmd)
@@ -179,6 +202,39 @@ func printWorkloadExamples(w io.Writer, name string) error {
 	text, ok := workloadExamples[name]
 	if !ok {
 		return &plainUsageError{msg: fmt.Sprintf("unknown workload %q\n\n  odf-io-stress example workload fio\n  odf-io-stress example workload object", name)}
+	}
+	_, err := fmt.Fprint(w, text)
+	return err
+}
+
+func newTestExampleCmd(name, short string) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:                   name,
+		Short:                 short,
+		Long:                  short + ". Does not touch the cluster.",
+		Args:                  cobra.NoArgs,
+		DisableFlagsInUseLine: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return printTestExamples(cmd.OutOrStdout(), name)
+		},
+	}
+	cmd.SetUsageTemplate(`Usage:
+	 {{.UseLine}}{{if .HasAvailableLocalFlags}}
+
+Flags:
+{{.LocalFlags.FlagUsages | trimTrailingWhitespaces}}{{end}}
+`)
+	return cmd
+}
+
+func printTestExamples(w io.Writer, name string) error {
+	if name == "" {
+		_, err := fmt.Fprintf(w, "# snapshot-lifecycle\n%s# clone-lifecycle\n%s", testExamples["snapshot-lifecycle"], testExamples["clone-lifecycle"])
+		return err
+	}
+	text, ok := testExamples[name]
+	if !ok {
+		return &plainUsageError{msg: fmt.Sprintf("unknown test %q\n\n  odf-io-stress example test snapshot-lifecycle\n  odf-io-stress example test clone-lifecycle", name)}
 	}
 	_, err := fmt.Fprint(w, text)
 	return err

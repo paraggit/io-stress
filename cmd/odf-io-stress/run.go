@@ -17,7 +17,10 @@ import (
 
 // startRun is the cluster run. Tests replace it so command parsing can be
 // checked without talking to a cluster.
-var startRun = workload.Run
+var (
+	startRun     = workload.Run
+	startTestRun = workload.RunTest
+)
 
 type runFlagMode int
 
@@ -72,8 +75,143 @@ func newRunCmd() *cobra.Command {
 	}
 	addRunFlags(objectCmd.Flags(), runFlagsObject)
 
-	runCmd.AddCommand(fioCmd, objectCmd)
+	testCmd := &cobra.Command{
+		Use:   "test",
+		Short: "Run lifecycle test suites (snapshot-lifecycle, clone-lifecycle)",
+		Long:  "Run lifecycle test suites such as snapshot-lifecycle or clone-lifecycle.",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return cmd.Help()
+		},
+	}
+	addTestFlags(testCmd.PersistentFlags())
+
+	snapTestCmd := &cobra.Command{
+		Use:           "snapshot-lifecycle",
+		Short:         "Run the snapshot lifecycle test chain",
+		Long:          "Run the snapshot lifecycle test: create snapshot chain up to depth, validate snapshot creation at each level, repeat for run-loop iterations, and clean up resources.",
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return executeTestRun(cmd, "snapshot-lifecycle")
+		},
+	}
+	addTestFlags(snapTestCmd.Flags())
+
+	cloneTestCmd := &cobra.Command{
+		Use:           "clone-lifecycle",
+		Short:         "Run the clone lifecycle test chain",
+		Long:          "Run the clone lifecycle test: create clone chain up to depth, mount each clone and verify read/write data integrity, repeat for run-loop iterations, and clean up resources.",
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return executeTestRun(cmd, "clone-lifecycle")
+		},
+	}
+	addTestFlags(cloneTestCmd.Flags())
+
+	testCmd.AddCommand(snapTestCmd, cloneTestCmd)
+	runCmd.AddCommand(fioCmd, objectCmd, testCmd)
 	return runCmd
+}
+
+func executeTestRun(cmd *cobra.Command, testType string) error {
+	cfg, err := prepareTestRun(cmd, testType)
+	if err != nil {
+		return err
+	}
+	configPath, err := cmd.Flags().GetString("config")
+	if err != nil {
+		return err
+	}
+	if cfg.Cluster.DryRun {
+		return workload.DryRunTest(cfg, testType)
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	return startTestRun(ctx, cfg, testType, configPath)
+}
+
+func prepareTestRun(cmd *cobra.Command, testType string) (*config.Config, error) {
+	configPath, err := cmd.Flags().GetString("config")
+	if err != nil {
+		return nil, err
+	}
+	cfg := config.NewDefault()
+	if configPath != "" {
+		loaded, err := config.Load(configPath)
+		if err != nil {
+			return nil, err
+		}
+		cfg = loaded
+		if len(cfg.Tools.VDBench) > 0 {
+			log.Printf("WARNING: tools.vdbench is set but not supported yet; ignoring")
+		}
+		if len(cfg.Tools.SmallFiles) > 0 {
+			log.Printf("WARNING: tools.smallfiles is set but not supported yet; ignoring")
+		}
+	}
+	if err := config.ApplyChangedFlags(cmd.Flags(), cfg); err != nil {
+		return nil, err
+	}
+	if err := config.Validate(cfg); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+func addTestFlags(fs *pflag.FlagSet) {
+	def := config.NewDefault()
+	if fs.Lookup("depth") == nil {
+		fs.Int("depth", def.Cluster.Depth, "Number of snapshot/clone levels in the chain. Each new snapshot or clone is created from the previous one.")
+	}
+	if fs.Lookup("run-loop") == nil {
+		fs.Int("run-loop", def.Cluster.RunLoop, "Number of times the complete lifecycle operation should be repeated.")
+	}
+	if fs.Lookup("config") == nil {
+		fs.String("config", "", "Path to YAML/JSON config file")
+	}
+	if fs.Lookup("kubeconfig") == nil {
+		fs.String("kubeconfig", def.Cluster.Kubeconfig, "Path to kubeconfig (default: KUBECONFIG or ~/.kube/config)")
+	}
+	if fs.Lookup("namespace") == nil {
+		fs.StringP("namespace", "N", def.Cluster.Namespace, "Kubernetes namespace")
+	}
+	if fs.Lookup("prefix") == nil {
+		fs.StringP("prefix", "p", def.Cluster.Prefix, "Resource name prefix")
+	}
+	if fs.Lookup("results-dir") == nil {
+		fs.String("results-dir", def.Cluster.ResultsDir, "Directory for report.json and summary.json (default: results/<timestamp>)")
+	}
+	if fs.Lookup("timeout") == nil {
+		fs.DurationP("timeout", "t", def.Cluster.WaitTimeout.Duration(), "Wait timeout for PVC/pod readiness")
+	}
+	if fs.Lookup("clone-timeout") == nil {
+		fs.Duration("clone-timeout", def.Cluster.CloneTimeout.Duration(), "Timeout for clone/restore PVC Bound waits")
+	}
+	if fs.Lookup("no-cleanup") == nil {
+		fs.Bool("no-cleanup", def.Cluster.NoCleanup, "Skip resource cleanup on exit")
+	}
+	if fs.Lookup("dry-run") == nil {
+		fs.Bool("dry-run", def.Cluster.DryRun, "Emit YAML manifests without creating resources")
+	}
+	if fs.Lookup("rbd-storage-class") == nil {
+		fs.String("rbd-storage-class", def.Cluster.RBD.StorageClass, "RBD StorageClass name")
+	}
+	if fs.Lookup("cephfs-storage-class") == nil {
+		fs.String("cephfs-storage-class", def.Cluster.CephFS.StorageClass, "CephFS StorageClass name")
+	}
+	if fs.Lookup("pvc-size") == nil {
+		fs.String("pvc-size", def.Cluster.PVCSize, "PVC size")
+	}
+	if fs.Lookup("image") == nil {
+		fs.StringP("image", "i", def.Tools.FIO.Image, "FIO container image")
+	}
+	if fs.Lookup("snapshot-class") == nil {
+		fs.String("snapshot-class", def.Cluster.SnapshotClass, "Override VolumeSnapshotClass")
+	}
+	if fs.Lookup("seed-size") == nil {
+		fs.String("seed-size", def.Cluster.SeedSize, "Block integrity seed/verify extent")
+	}
 }
 
 func objectBackendArgs(cmd *cobra.Command, args []string) error {

@@ -44,13 +44,18 @@ make release-binaries
 ```bash
 ./odf-io-stress run fio [flags]
 ./odf-io-stress run object [noobaa|rgw] [flags]
+./odf-io-stress run test snapshot-lifecycle [flags]
+./odf-io-stress run test clone-lifecycle [flags]
 ./odf-io-stress options
 ./odf-io-stress example workload
 ./odf-io-stress example workload fio
 ./odf-io-stress example workload object
+./odf-io-stress example test
+./odf-io-stress example test snapshot-lifecycle
+./odf-io-stress example test clone-lifecycle
 ```
 
-`run fio` is the volume suite. `run object` is the object suite, and the backend word defaults to `noobaa`. `run fio --object` runs both in one namespace; `--object-backend` selects `noobaa` or `rgw` for that combined run. A bare `run` with no workload name still runs FIO, and `--object` / `--object-only` on that form still work.
+`run fio` is the volume suite. `run object` is the object suite, and the backend word defaults to `noobaa`. `run test snapshot-lifecycle` and `run test clone-lifecycle` execute snapshot and clone chain depth and loop tests. `run fio --object` runs both in one namespace; `--object-backend` selects `noobaa` or `rgw` for that combined run. A bare `run` with no workload name still runs FIO, and `--object` / `--object-only` on that form still work.
 
 `options` prints every `run` and `generate-config` flag as JSON, including defaults and the flag interactions an agent needs. `AGENTS.md` lists the same options. `example workload` prints the FIO and object run examples and does not touch the cluster. `example workload fio` and `example workload object` print one catalog. Run without `--config` uses built-in defaults. Pass `--config` to load a YAML or JSON file; explicitly set CLI flags override matching config fields.
 
@@ -178,6 +183,12 @@ make release-binaries
 # Object workload only (no PVCs). See "Object workload" below.
 ./odf-io-stress run object noobaa --object-profile smoke --results-dir results/object-smoke
 
+# Snapshot lifecycle test with depth 4 and 10 iterations
+./odf-io-stress run test snapshot-lifecycle --depth 4 --run-loop 10
+
+# Clone lifecycle test with depth 4 and 10 iterations
+./odf-io-stress run test clone-lifecycle --depth 4 --run-loop 10
+
 # Same phases against Ceph RGW (OBC provisioning)
 ./odf-io-stress run object rgw --object-profile smoke --results-dir results/object-rgw-smoke
 ```
@@ -291,6 +302,8 @@ Each suite entry is a pattern with `name`, optional `category`/`size`/`runtime`,
 | `--setup-only` | `false` | Create PVCs and pods, wait until Ready, then exit (no FIO/lifecycle; implies `--no-cleanup`) |
 | `--expand-factor` | `2` | PVC expand size multiplier |
 | `--snapshot-class` | _(auto)_ | Override VolumeSnapshotClass |
+| `--depth` | `1` | Number of snapshot/clone levels in the chain. Each new snapshot or clone is created from the previous one |
+| `--run-loop` | `10` | Number of times the complete lifecycle operation should be repeated |
 | `--sustain-runtime` | `runtime*3` | Sustain workload duration (seconds) |
 | `--app-type` | _(none)_ | Comma-separated app profiles from `tools.fio.app_suites` (built-ins: `nfs`, `vm`, `database`, `messaging`, `ai`) |
 | `--object` | `false` | On `run fio` or a bare `run`, also run the object workload in the same namespace |
@@ -732,6 +745,35 @@ On **Block** volumes (raw RBD, `/dev/rbdblock`) there is no private file: the cl
 - Confines the concurrent **`expand-verify`** write to the region the volume *grew into* (`--offset=max(pvc_size, seed_size)`, `--size=expanded−offset`). On Block the expand runs on the raw device *while a clone is being COW-copied*, so an unconstrained 4k randwrite over `[0, seed_size)` would clobber the seeded blocks the clone captures and make `phase3-verify` fail on the clone. Filesystem volumes keep writing a dedicated headroom-sized file (`/mnt/data/expand-verify.dat`) instead.
 
 **Invariant:** the integrity verify never reads a region or block size the seed did not deterministically write, and no concurrent writer (sustain, expand-verify) touches the seeded `[0, seed_size)` extent on Block. Violating that produces false-positive `bad magic header` / `bad header length` / `crc32c verify failed` errors that are **not** storage-product faults.
+
+### Snapshot and clone lifecycle testing (`run test`)
+
+You can test deep snapshot chains and clone chains over multiple iterations:
+
+```bash
+# Snapshot lifecycle test: chain of 4 snapshots, repeated 10 times
+./odf-io-stress run test snapshot-lifecycle --depth 4 --run-loop 10
+
+# Clone lifecycle test: chain of 4 clones with data verification, repeated 10 times
+./odf-io-stress run test clone-lifecycle --depth 4 --run-loop 10
+```
+
+- **Snapshot Lifecycle**:
+  1. Creates a source PVC and seeds it with data.
+  2. Creates a snapshot from the source PVC.
+  3. If `--depth` > 1, creates subsequent snapshots by restoring intermediate PVCs in a chain.
+  4. Validates snapshot creation at each level.
+  5. Validates data integrity through the chain on the leaf volume.
+  6. Repeats the full cycle based on `--run-loop`.
+  7. Cleans up all created resources upon completion.
+
+- **Clone Lifecycle**:
+  1. Creates a source PVC and seeds it with data.
+  2. Creates a clone from the source PVC.
+  3. If `--depth` > 1, creates subsequent clones from the previously created clone.
+  4. Mounts each cloned PVC in a pod and performs read verification and write operations to verify data integrity.
+  5. Repeats the full cycle based on `--run-loop`.
+  6. Cleans up all created resources upon completion.
 
 ### Troubleshooting false-positive verify errors
 

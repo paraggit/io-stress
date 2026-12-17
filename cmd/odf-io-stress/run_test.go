@@ -78,6 +78,86 @@ func TestRunCommandSelectsWorkload(t *testing.T) {
 			t.Fatalf("pvc counts = rbd %d cephfs %d", cfg.Cluster.RBD.NumPVC, cfg.Cluster.CephFS.NumPVC)
 		}
 	})
+
+	t.Run("test snapshot-lifecycle defaults", func(t *testing.T) {
+		cfg, testType := mustParseTestRun(t, "run", "test", "snapshot-lifecycle")
+		if testType != "snapshot-lifecycle" {
+			t.Fatalf("testType = %q, want snapshot-lifecycle", testType)
+		}
+		if cfg.Cluster.Depth != 1 || cfg.Cluster.RunLoop != 10 {
+			t.Fatalf("depth = %d, runLoop = %d, want depth=1, runLoop=10", cfg.Cluster.Depth, cfg.Cluster.RunLoop)
+		}
+	})
+
+	t.Run("test clone-lifecycle defaults", func(t *testing.T) {
+		cfg, testType := mustParseTestRun(t, "run", "test", "clone-lifecycle")
+		if testType != "clone-lifecycle" {
+			t.Fatalf("testType = %q, want clone-lifecycle", testType)
+		}
+		if cfg.Cluster.Depth != 1 || cfg.Cluster.RunLoop != 10 {
+			t.Fatalf("depth = %d, runLoop = %d, want depth=1, runLoop=10", cfg.Cluster.Depth, cfg.Cluster.RunLoop)
+		}
+	})
+
+	t.Run("test snapshot-lifecycle with depth", func(t *testing.T) {
+		cfg, testType := mustParseTestRun(t, "run", "test", "snapshot-lifecycle", "--depth", "4")
+		if testType != "snapshot-lifecycle" {
+			t.Fatalf("testType = %q, want snapshot-lifecycle", testType)
+		}
+		if cfg.Cluster.Depth != 4 || cfg.Cluster.RunLoop != 10 {
+			t.Fatalf("depth = %d, runLoop = %d, want depth=4, runLoop=10", cfg.Cluster.Depth, cfg.Cluster.RunLoop)
+		}
+	})
+
+	t.Run("test clone-lifecycle with depth", func(t *testing.T) {
+		cfg, testType := mustParseTestRun(t, "run", "test", "clone-lifecycle", "--depth", "4")
+		if testType != "clone-lifecycle" {
+			t.Fatalf("testType = %q, want clone-lifecycle", testType)
+		}
+		if cfg.Cluster.Depth != 4 || cfg.Cluster.RunLoop != 10 {
+			t.Fatalf("depth = %d, runLoop = %d, want depth=4, runLoop=10", cfg.Cluster.Depth, cfg.Cluster.RunLoop)
+		}
+	})
+
+	t.Run("test snapshot-lifecycle with run-loop", func(t *testing.T) {
+		cfg, testType := mustParseTestRun(t, "run", "test", "snapshot-lifecycle", "--run-loop", "10")
+		if testType != "snapshot-lifecycle" {
+			t.Fatalf("testType = %q, want snapshot-lifecycle", testType)
+		}
+		if cfg.Cluster.Depth != 1 || cfg.Cluster.RunLoop != 10 {
+			t.Fatalf("depth = %d, runLoop = %d, want depth=1, runLoop=10", cfg.Cluster.Depth, cfg.Cluster.RunLoop)
+		}
+	})
+
+	t.Run("test clone-lifecycle with run-loop", func(t *testing.T) {
+		cfg, testType := mustParseTestRun(t, "run", "test", "clone-lifecycle", "--run-loop", "10")
+		if testType != "clone-lifecycle" {
+			t.Fatalf("testType = %q, want clone-lifecycle", testType)
+		}
+		if cfg.Cluster.Depth != 1 || cfg.Cluster.RunLoop != 10 {
+			t.Fatalf("depth = %d, runLoop = %d, want depth=1, runLoop=10", cfg.Cluster.Depth, cfg.Cluster.RunLoop)
+		}
+	})
+
+	t.Run("test snapshot-lifecycle with depth and run-loop", func(t *testing.T) {
+		cfg, testType := mustParseTestRun(t, "run", "test", "snapshot-lifecycle", "--depth", "4", "--run-loop", "10")
+		if testType != "snapshot-lifecycle" {
+			t.Fatalf("testType = %q, want snapshot-lifecycle", testType)
+		}
+		if cfg.Cluster.Depth != 4 || cfg.Cluster.RunLoop != 10 {
+			t.Fatalf("depth = %d, runLoop = %d, want depth=4, runLoop=10", cfg.Cluster.Depth, cfg.Cluster.RunLoop)
+		}
+	})
+
+	t.Run("test clone-lifecycle with depth and run-loop", func(t *testing.T) {
+		cfg, testType := mustParseTestRun(t, "run", "test", "clone-lifecycle", "--depth", "4", "--run-loop", "10")
+		if testType != "clone-lifecycle" {
+			t.Fatalf("testType = %q, want clone-lifecycle", testType)
+		}
+		if cfg.Cluster.Depth != 4 || cfg.Cluster.RunLoop != 10 {
+			t.Fatalf("depth = %d, runLoop = %d, want depth=4, runLoop=10", cfg.Cluster.Depth, cfg.Cluster.RunLoop)
+		}
+	})
 }
 
 func TestRunCommandRejectsBadWorkloadWords(t *testing.T) {
@@ -191,6 +271,33 @@ func parseRun(t *testing.T, args ...string) (*config.Config, error) {
 		t.Fatal("command returned without starting a run")
 	}
 	return got, nil
+}
+
+func mustParseTestRun(t *testing.T, args ...string) (*config.Config, string) {
+	t.Helper()
+	var (
+		gotCfg  *config.Config
+		gotType string
+	)
+	prev := startTestRun
+	t.Cleanup(func() { startTestRun = prev })
+	startTestRun = func(_ context.Context, cfg *config.Config, testType, _ string) error {
+		gotCfg = cfg
+		gotType = testType
+		return nil
+	}
+	root := newRootCmd()
+	root.SetOut(&bytes.Buffer{})
+	root.SetErr(&bytes.Buffer{})
+	root.SetArgs(args)
+	err := root.Execute()
+	if err != nil {
+		t.Fatalf("execute %v: %v", args, err)
+	}
+	if gotCfg == nil {
+		t.Fatal("test command returned without starting a test run")
+	}
+	return gotCfg, gotType
 }
 
 func assertObjectOnly(t *testing.T, cfg *config.Config, backend, profile string) {
