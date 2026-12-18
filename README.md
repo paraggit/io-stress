@@ -748,7 +748,7 @@ On **Block** volumes (raw RBD, `/dev/rbdblock`) there is no private file: the cl
 
 ### Snapshot and clone lifecycle testing (`run test`)
 
-You can test deep snapshot chains and clone chains over multiple iterations:
+You can test deep snapshot chains, clone chains, in-flight I/O crash-consistency, volume expansion, asynchronous flattening, and fork divergence over multiple iterations:
 
 ```bash
 # Snapshot lifecycle test: chain of 4 snapshots, repeated 10 times
@@ -757,9 +757,17 @@ You can test deep snapshot chains and clone chains over multiple iterations:
 # Clone lifecycle test: chain of 4 clones with data verification, repeated 10 times
 ./odf-io-stress run test clone-lifecycle --depth 4 --run-loop 10
 
-# Configure parallel snapshot/clone operations with --count
-./odf-io-stress run test snapshot-lifecycle --depth 4 --run-loop 10 --count 4
-./odf-io-stress run test clone-lifecycle --depth 4 --run-loop 10 --count 4
+# Snapshot during active in-flight I/O (Critical Scenario - P0)
+./odf-io-stress run test snapshot-inflight-io --count 4 --run-loop 10
+
+# Clone with online volume expansion at each level (High Scenario - P1)
+./odf-io-stress run test clone-expand-lifecycle --depth 3 --expand-factor 2 --run-loop 5
+
+# Parent deletion & asynchronous COW flattening stress (High Scenario - P1)
+./odf-io-stress run test clone-flatten-stress --depth 4 --count 3 --run-loop 5
+
+# Snapshot rollback & fork divergence isolation (High Scenario - P1)
+./odf-io-stress run test snapshot-fork-lifecycle --count 4 --run-loop 10
 ```
 
 | Parameter | Default | Description |
@@ -767,23 +775,47 @@ You can test deep snapshot chains and clone chains over multiple iterations:
 | `--depth` | `1` | Number of snapshot/clone levels in the chain. Each new snapshot or clone is created from the previous one. |
 | `--run-loop` | `10` | Number of times the complete lifecycle operation should be repeated. |
 | `-c, --count` | `1` | Number of parallel snapshot or clone operations configured. |
+| `--expand-factor` | `2` | Multiplier for clone expansion testing (`clone-expand-lifecycle`). |
 
-- **Snapshot Lifecycle**:
+- **Snapshot Lifecycle (`snapshot-lifecycle`)**:
   1. Creates a source PVC and seeds it with data.
   2. Creates a snapshot from the source PVC.
   3. If `--depth` > 1, creates subsequent snapshots by restoring intermediate PVCs in a chain.
   4. Validates snapshot creation at each level.
-  5. Validates data integrity through the chain on the leaf volume.
-  6. Repeats the full cycle based on `--run-loop`.
-  7. Cleans up all created resources upon completion.
+  5. Repeats the full cycle based on `--run-loop`.
+  6. Cleans up all created resources upon completion.
 
-- **Clone Lifecycle**:
+- **Clone Lifecycle (`clone-lifecycle`)**:
   1. Creates a source PVC and seeds it with data.
   2. Creates a clone from the source PVC.
   3. If `--depth` > 1, creates subsequent clones from the previously created clone.
   4. Mounts each cloned PVC in a pod and performs read verification and write operations to verify data integrity.
   5. Repeats the full cycle based on `--run-loop`.
   6. Cleans up all created resources upon completion.
+
+- **In-Flight Active I/O Snapshot (`snapshot-inflight-io`) - [Critical P0]**:
+  1. Seeds base data on source PVC.
+  2. Starts continuous in-flight direct random writes on the source volume.
+  3. Triggers `VolumeSnapshot` creation while I/O is actively streaming.
+  4. Validates CSI snapshot creation completes without gRPC timeout or lock deadlock.
+  5. Restores snapshot to a new PVC and verifies crash-consistent data integrity.
+
+- **Clone with Volume Expansion (`clone-expand-lifecycle`) - [High P1]**:
+  1. Creates source volume and seeds initial data.
+  2. Creates clone PVC requesting capacity multiplied by `--expand-factor`.
+  3. Validates container sees online expanded filesystem size.
+  4. Verifies parent data retention and writes/verifies new data in the expanded headroom.
+
+- **Parent Deletion & Asynchronous Flattening (`clone-flatten-stress`) - [High P1]**:
+  1. Builds a deep clone chain.
+  2. Starts active read/write integrity verification on the leaf volume.
+  3. Concurrently deletes all parent volumes during active I/O.
+  4. Validates zero I/O errors (`EIO`), clean CSI background `rbd flatten`, and orderly termination of finalizers.
+
+- **Snapshot Fork Divergence & Isolation (`snapshot-fork-lifecycle`) - [High P1]**:
+  1. Takes point-in-time snapshots of different volume revisions (Dataset A vs Dataset B).
+  2. Restores independent clones from each snapshot branch.
+  3. Writes divergent data to each clone and validates zero cross-branch data bleeding or COW leakage.
 
 ### Troubleshooting false-positive verify errors
 

@@ -178,6 +178,46 @@ func TestRunCommandSelectsWorkload(t *testing.T) {
 			t.Fatalf("count = %d, want count=3", cfg.Cluster.Count)
 		}
 	})
+
+	t.Run("test snapshot-inflight-io", func(t *testing.T) {
+		cfg, testType := mustParseTestRun(t, "run", "test", "snapshot-inflight-io", "--count", "2", "--run-loop", "3")
+		if testType != "snapshot-inflight-io" {
+			t.Fatalf("testType = %q, want snapshot-inflight-io", testType)
+		}
+		if cfg.Cluster.Count != 2 || cfg.Cluster.RunLoop != 3 {
+			t.Fatalf("count = %d, runLoop = %d, want count=2, runLoop=3", cfg.Cluster.Count, cfg.Cluster.RunLoop)
+		}
+	})
+
+	t.Run("test clone-expand-lifecycle", func(t *testing.T) {
+		cfg, testType := mustParseTestRun(t, "run", "test", "clone-expand-lifecycle", "--depth", "3", "--expand-factor", "2")
+		if testType != "clone-expand-lifecycle" {
+			t.Fatalf("testType = %q, want clone-expand-lifecycle", testType)
+		}
+		if cfg.Cluster.Depth != 3 || cfg.Cluster.ExpandFactor != 2 {
+			t.Fatalf("depth = %d, expandFactor = %d, want depth=3, expandFactor=2", cfg.Cluster.Depth, cfg.Cluster.ExpandFactor)
+		}
+	})
+
+	t.Run("test clone-flatten-stress", func(t *testing.T) {
+		cfg, testType := mustParseTestRun(t, "run", "test", "clone-flatten-stress", "--depth", "4")
+		if testType != "clone-flatten-stress" {
+			t.Fatalf("testType = %q, want clone-flatten-stress", testType)
+		}
+		if cfg.Cluster.Depth != 4 {
+			t.Fatalf("depth = %d, want depth=4", cfg.Cluster.Depth)
+		}
+	})
+
+	t.Run("test snapshot-fork-lifecycle", func(t *testing.T) {
+		cfg, testType := mustParseTestRun(t, "run", "test", "snapshot-fork-lifecycle", "--count", "4")
+		if testType != "snapshot-fork-lifecycle" {
+			t.Fatalf("testType = %q, want snapshot-fork-lifecycle", testType)
+		}
+		if cfg.Cluster.Count != 4 {
+			t.Fatalf("count = %d, want count=4", cfg.Cluster.Count)
+		}
+	})
 }
 
 func TestRunCommandRejectsBadWorkloadWords(t *testing.T) {

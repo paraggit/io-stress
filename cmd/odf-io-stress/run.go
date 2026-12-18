@@ -77,8 +77,8 @@ func newRunCmd() *cobra.Command {
 
 	testCmd := &cobra.Command{
 		Use:   "test",
-		Short: "Run lifecycle test suites (snapshot-lifecycle, clone-lifecycle)",
-		Long:  "Run lifecycle test suites such as snapshot-lifecycle or clone-lifecycle.",
+		Short: "Run lifecycle test suites (snapshot-lifecycle, clone-lifecycle, snapshot-inflight-io, clone-expand-lifecycle, clone-flatten-stress, snapshot-fork-lifecycle)",
+		Long:  "Run lifecycle test suites such as snapshot-lifecycle, clone-lifecycle, snapshot-inflight-io, clone-expand-lifecycle, clone-flatten-stress, or snapshot-fork-lifecycle.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return cmd.Help()
 		},
@@ -109,7 +109,55 @@ func newRunCmd() *cobra.Command {
 	}
 	addTestFlags(cloneTestCmd.Flags())
 
-	testCmd.AddCommand(snapTestCmd, cloneTestCmd)
+	inflightTestCmd := &cobra.Command{
+		Use:           "snapshot-inflight-io",
+		Short:         "Run snapshot creation under active in-flight I/O (Critical)",
+		Long:          "Run snapshot creation while direct I/O is actively streaming to the volume, validate CSI snapshot creation without deadlock, and verify crash-consistency upon restore.",
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return executeTestRun(cmd, "snapshot-inflight-io")
+		},
+	}
+	addTestFlags(inflightTestCmd.Flags())
+
+	expandTestCmd := &cobra.Command{
+		Use:           "clone-expand-lifecycle",
+		Short:         "Run clone creation with online volume expansion (High)",
+		Long:          "Run clone creation requesting expanded volume capacity at each depth level, verify filesystem online grow, parent data retention, and new headroom write integrity.",
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return executeTestRun(cmd, "clone-expand-lifecycle")
+		},
+	}
+	addTestFlags(expandTestCmd.Flags())
+
+	flattenTestCmd := &cobra.Command{
+		Use:           "clone-flatten-stress",
+		Short:         "Run parent deletion and asynchronous COW flattening stress (High)",
+		Long:          "Create a clone chain, start active I/O on the leaf volume, concurrently delete all parent volumes, and verify zero I/O errors and clean finalizer release.",
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return executeTestRun(cmd, "clone-flatten-stress")
+		},
+	}
+	addTestFlags(flattenTestCmd.Flags())
+
+	forkTestCmd := &cobra.Command{
+		Use:           "snapshot-fork-lifecycle",
+		Short:         "Run snapshot fork divergence and branch isolation test (High)",
+		Long:          "Take multiple point-in-time snapshots of distinct dataset revisions, restore independent clones, write divergent data, and verify strict branch isolation.",
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return executeTestRun(cmd, "snapshot-fork-lifecycle")
+		},
+	}
+	addTestFlags(forkTestCmd.Flags())
+
+	testCmd.AddCommand(snapTestCmd, cloneTestCmd, inflightTestCmd, expandTestCmd, flattenTestCmd, forkTestCmd)
 	runCmd.AddCommand(fioCmd, objectCmd, testCmd)
 	return runCmd
 }
@@ -214,6 +262,9 @@ func addTestFlags(fs *pflag.FlagSet) {
 	}
 	if fs.Lookup("seed-size") == nil {
 		fs.String("seed-size", def.Cluster.SeedSize, "Block integrity seed/verify extent")
+	}
+	if fs.Lookup("expand-factor") == nil {
+		fs.Int("expand-factor", def.Cluster.ExpandFactor, "PVC expand size multiplier for clone expansion testing")
 	}
 }
 

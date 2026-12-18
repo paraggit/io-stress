@@ -335,4 +335,40 @@ var testExamples = map[string]string{
 # Specify results directory
 ./odf-io-stress run test clone-lifecycle --depth 4 --run-loop 10 --results-dir results/clone-lifecycle
 `,
+	"snapshot-inflight-io": `# Default in-flight I/O snapshot test (Critical scenario)
+./odf-io-stress run test snapshot-inflight-io
+
+# Run 4 parallel in-flight snapshot operations across 10 loops
+./odf-io-stress run test snapshot-inflight-io --count 4 --run-loop 10
+
+# Preview manifests without creating resources
+./odf-io-stress run test snapshot-inflight-io --count 2 --run-loop 1 --dry-run
+`,
+	"clone-expand-lifecycle": `# Default clone with volume expansion test (High scenario)
+./odf-io-stress run test clone-expand-lifecycle
+
+# Configure depth and expand factor (2x size multiplier at each level)
+./odf-io-stress run test clone-expand-lifecycle --depth 3 --expand-factor 2 --run-loop 5
+
+# Preview manifests with expansion
+./odf-io-stress run test clone-expand-lifecycle --depth 3 --expand-factor 2 --dry-run
+`,
+	"clone-flatten-stress": `# Default parent deletion and asynchronous flattening stress (High scenario)
+./odf-io-stress run test clone-flatten-stress
+
+# Configure depth and parallel operations
+./odf-io-stress run test clone-flatten-stress --depth 4 --count 3 --run-loop 5
+
+# Preview manifests
+./odf-io-stress run test clone-flatten-stress --depth 3 --count 2 --dry-run
+`,
+	"snapshot-fork-lifecycle": `# Default snapshot fork divergence and branch isolation test (High scenario)
+./odf-io-stress run test snapshot-fork-lifecycle
+
+# Configure iterations and parallel branches
+./odf-io-stress run test snapshot-fork-lifecycle --count 4 --run-loop 10
+
+# Preview manifests
+./odf-io-stress run test snapshot-fork-lifecycle --count 2 --run-loop 1 --dry-run
+`,
 }
