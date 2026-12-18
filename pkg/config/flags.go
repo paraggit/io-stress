@@ -120,6 +120,9 @@ func ApplyChangedFlags(fs *pflag.FlagSet, cfg *Config) error {
 	get("run-loop", func() {
 		cfg.Cluster.RunLoop, err = fs.GetInt("run-loop")
 	})
+	get("count", func() {
+		cfg.Cluster.Count, err = fs.GetInt("count")
+	})
 	get("sustain-runtime", func() {
 		cfg.Cluster.SustainRuntime, err = fs.GetInt("sustain-runtime")
 	})

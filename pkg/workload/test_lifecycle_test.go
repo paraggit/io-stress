@@ -2,6 +2,7 @@ package workload
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -61,6 +62,58 @@ func TestDryRunTestCloneLifecycle(t *testing.T) {
 		}
 		if !strings.Contains(out, pod) {
 			t.Errorf("output missing clone pod %s:\n%s", pod, out)
+		}
+	}
+}
+
+func TestDryRunTestSnapshotLifecycleWithCount(t *testing.T) {
+	cfg := config.NewDefault()
+	cfg.Cluster.Depth = 2
+	cfg.Cluster.RunLoop = 1
+	cfg.Cluster.Count = 3
+	cfg.Cluster.Prefix = "test-snap-multi"
+
+	out := captureStdout(t, func() {
+		if err := DryRunTest(cfg, "snapshot-lifecycle"); err != nil {
+			t.Fatalf("DryRunTest snapshot-lifecycle with count: %v", err)
+		}
+	})
+
+	for c := 1; c <= 3; c++ {
+		srcPVC := fmt.Sprintf("test-snap-multi-snap-src-pvc-l1-c%d", c)
+		if !strings.Contains(out, srcPVC) {
+			t.Errorf("output missing count %d source PVC %s:\n%s", c, srcPVC, out)
+		}
+		snap1 := fmt.Sprintf("test-snap-multi-snap-l1-c%d-d1", c)
+		snap2 := fmt.Sprintf("test-snap-multi-snap-l1-c%d-d2", c)
+		if !strings.Contains(out, snap1) || !strings.Contains(out, snap2) {
+			t.Errorf("output missing count %d snapshot depth chain (%s, %s):\n%s", c, snap1, snap2, out)
+		}
+	}
+}
+
+func TestDryRunTestCloneLifecycleWithCount(t *testing.T) {
+	cfg := config.NewDefault()
+	cfg.Cluster.Depth = 2
+	cfg.Cluster.RunLoop = 1
+	cfg.Cluster.Count = 3
+	cfg.Cluster.Prefix = "test-clone-multi"
+
+	out := captureStdout(t, func() {
+		if err := DryRunTest(cfg, "clone-lifecycle"); err != nil {
+			t.Fatalf("DryRunTest clone-lifecycle with count: %v", err)
+		}
+	})
+
+	for c := 1; c <= 3; c++ {
+		srcPVC := fmt.Sprintf("test-clone-multi-clone-src-pvc-l1-c%d", c)
+		if !strings.Contains(out, srcPVC) {
+			t.Errorf("output missing count %d source PVC %s:\n%s", c, srcPVC, out)
+		}
+		clone1 := fmt.Sprintf("test-clone-multi-clone-pvc-l1-c%d-d1", c)
+		clone2 := fmt.Sprintf("test-clone-multi-clone-pvc-l1-c%d-d2", c)
+		if !strings.Contains(out, clone1) || !strings.Contains(out, clone2) {
+			t.Errorf("output missing count %d clone depth chain (%s, %s):\n%s", c, clone1, clone2, out)
 		}
 	}
 }

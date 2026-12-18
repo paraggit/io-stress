@@ -167,6 +167,9 @@ func addTestFlags(fs *pflag.FlagSet) {
 	if fs.Lookup("run-loop") == nil {
 		fs.Int("run-loop", def.Cluster.RunLoop, "Number of times the complete lifecycle operation should be repeated.")
 	}
+	if fs.Lookup("count") == nil {
+		fs.IntP("count", "c", def.Cluster.Count, "Number of parallel snapshot or clone operations configured.")
+	}
 	if fs.Lookup("config") == nil {
 		fs.String("config", "", "Path to YAML/JSON config file")
 	}

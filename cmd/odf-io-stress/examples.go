@@ -281,6 +281,9 @@ var testExamples = map[string]string{
 # Configure both depth and iterations
 ./odf-io-stress run test snapshot-lifecycle --depth 4 --run-loop 10
 
+# Configure parallel snapshot operations
+./odf-io-stress run test snapshot-lifecycle --depth 4 --run-loop 10 --count 4
+
 # Preview manifests without creating resources
 ./odf-io-stress run test snapshot-lifecycle --depth 4 --run-loop 2 --dry-run
 
@@ -310,6 +313,9 @@ var testExamples = map[string]string{
 
 # Configure both depth and iterations
 ./odf-io-stress run test clone-lifecycle --depth 4 --run-loop 10
+
+# Configure parallel clone operations
+./odf-io-stress run test clone-lifecycle --depth 4 --run-loop 10 --count 4
 
 # Preview manifests without creating resources
 ./odf-io-stress run test clone-lifecycle --depth 4 --run-loop 2 --dry-run
