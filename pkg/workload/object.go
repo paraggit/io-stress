@@ -45,6 +45,12 @@ func EnsureObjectSeed(cfg *config.Config) error {
 	return nil
 }
 
+// bucketName is the OBC and bucket name for an ordinal. The run id is part of
+// the prefix, so a resume must pass the same --run-id as the run it resumes.
+func bucketName(cfg *config.Config, seed [32]byte, ordinal int) string {
+	return objstore.BucketName(cfg.Cluster.TagName(cfg.Tools.Object.KeyPrefix), seed, ordinal)
+}
+
 type bucketBind struct {
 	Name             string
 	OBCName          string
@@ -226,7 +232,7 @@ func (o *objectRun) provision(ctx context.Context) error {
 	for ordinal := 0; ordinal < obj.Buckets; ordinal++ {
 		ordinal := ordinal
 		g.Go(func() error {
-			name := objstore.BucketName(obj.KeyPrefix, o.seed, ordinal)
+			name := bucketName(o.cfg, o.seed, ordinal)
 			start := time.Now()
 			err := k8s.CreateOBC(gctx, o.client, k8s.OBCSpec{
 				Name:         name,
@@ -275,7 +281,7 @@ func (o *objectRun) provisionS3(ctx context.Context) error {
 	}
 	o.buckets = make([]bucketBind, obj.Buckets)
 	for ordinal := 0; ordinal < obj.Buckets; ordinal++ {
-		name := objstore.BucketName(obj.KeyPrefix, o.seed, ordinal)
+		name := bucketName(o.cfg, o.seed, ordinal)
 		o.buckets[ordinal] = bucketBind{
 			Name:       name,
 			Ordinal:    ordinal,
@@ -303,7 +309,7 @@ func (o *objectRun) loadExisting(ctx context.Context) error {
 	}
 	o.buckets = make([]bucketBind, obj.Buckets)
 	for ordinal := 0; ordinal < obj.Buckets; ordinal++ {
-		name := objstore.BucketName(obj.KeyPrefix, o.seed, ordinal)
+		name := bucketName(o.cfg, o.seed, ordinal)
 		u, err := k8s.GetOBC(ctx, o.client, o.cfg.Cluster.Namespace, name)
 		if apierrors.IsNotFound(err) {
 			return &UsageError{Err: fmt.Errorf("resume: OBC %s is not in namespace %s; it must already be Bound", name, o.cfg.Cluster.Namespace)}

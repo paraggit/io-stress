@@ -46,10 +46,14 @@ func TestPodsNeededObjectOnly(t *testing.T) {
 	}
 }
 
-func TestResetNamespaceSkippedOnResume(t *testing.T) {
+func TestResetNamespaceOnlyWithInitialCleanup(t *testing.T) {
 	cfg := config.NewDefault()
+	if resetNamespace(cfg) {
+		t.Fatal("a run must not reset the namespace unless --initial-cleanup is set")
+	}
+	cfg.Cluster.InitialCleanup = true
 	if !resetNamespace(cfg) {
-		t.Fatal("a FIO run resets the namespace")
+		t.Fatal("--initial-cleanup resets the namespace")
 	}
 	cfg.Tools.Object.Resume = true
 	if resetNamespace(cfg) {

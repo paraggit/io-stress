@@ -204,9 +204,16 @@ func TestValidateObject(t *testing.T) {
 			c.Tools.Object.Resume = true
 			c.Tools.Object.Seed = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 		}, true},
+		{"resume without run-id", func(c *Config) {
+			c.Tools.Object.Only = true
+			c.Tools.Object.Resume = true
+			c.Tools.Object.Seed = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+			ApplyObjectOnly(c)
+		}, true},
 		{"resume ok", func(c *Config) {
 			c.Tools.Object.Only = true
 			c.Tools.Object.Resume = true
+			c.Cluster.RunID = "abcd1234"
 			c.Tools.Object.Seed = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 			ApplyObjectOnly(c)
 		}, false},

@@ -124,6 +124,37 @@ func TestFinalize_RecordsOptions(t *testing.T) {
 		t.Fatalf("options = %+v", summary.Options)
 	}
 }
+func TestFinalize_RunIDInResultFileNames(t *testing.T) {
+	dir := t.TempDir()
+	var stdout bytes.Buffer
+	err := finalize(&stdout, dir, []report.JobResult{
+		{Pod: "p", Job: "j", Status: "pass"},
+	}, nil, finalizeOpts{
+		writeReport: true,
+		hasOptions:  true,
+		options:     report.UsedOptions{RunID: "abc123", ResultsDir: dir},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"report-abc123.json", "summary-abc123.json"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Errorf("missing %s: %v", name, err)
+		}
+	}
+	for _, name := range []string{"report.json", "summary.json"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+			t.Errorf("%s must not be written when the run has an id", name)
+		}
+	}
+	var summary report.AgentSummary
+	if err := json.Unmarshal(stdout.Bytes(), &summary); err != nil {
+		t.Fatal(err)
+	}
+	if summary.RunID != "abc123" || filepath.Base(summary.Report) != "report-abc123.json" {
+		t.Fatalf("summary runId/report = %q %q", summary.RunID, summary.Report)
+	}
+}
 
 func TestRecordRGWStorage(t *testing.T) {
 	cfg := config.NewDefault()

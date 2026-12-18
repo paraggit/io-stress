@@ -19,6 +19,13 @@ func ApplyChangedFlags(fs *pflag.FlagSet, cfg *Config) error {
 
 	get("namespace", func() {
 		cfg.Cluster.Namespace, err = fs.GetString("namespace")
+		cfg.Cluster.NamespaceExplicit = true
+	})
+	get("run-id", func() {
+		cfg.Cluster.RunID, err = fs.GetString("run-id")
+	})
+	get("initial-cleanup", func() {
+		cfg.Cluster.InitialCleanup, err = fs.GetBool("initial-cleanup")
 	})
 	get("kubeconfig", func() {
 		cfg.Cluster.Kubeconfig, err = fs.GetString("kubeconfig")

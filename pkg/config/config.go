@@ -11,7 +11,16 @@ type Config struct {
 }
 
 type Cluster struct {
-	Namespace            string   `yaml:"namespace" json:"namespace"`
+	Namespace string `yaml:"namespace" json:"namespace"`
+	// NamespaceExplicit is set when the namespace came from --namespace or the
+	// config file. Only a namespace that was not set explicitly gets the run id.
+	NamespaceExplicit bool `yaml:"-" json:"-"`
+	// RunID tags every resource and result file of one execution. Empty means
+	// generate one; set it only to reuse a prior run (object resume).
+	RunID string `yaml:"run_id,omitempty" json:"run_id,omitempty"`
+	// InitialCleanup deletes and recreates the namespace before the run starts.
+	InitialCleanup       bool `yaml:"initial_cleanup" json:"initial_cleanup"`
+	runIDApplied         bool
 	Kubeconfig           string   `yaml:"kubeconfig" json:"kubeconfig"`
 	RBD                  Backend  `yaml:"rbd" json:"rbd"`
 	CephFS               Backend  `yaml:"cephfs" json:"cephfs"`

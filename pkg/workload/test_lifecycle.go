@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"path/filepath"
 	"sync"
 	"time"
 
@@ -30,8 +29,8 @@ func RunTest(ctx context.Context, cfg *config.Config, testType, configPath strin
 		cfg.Cluster.Count = 1
 	}
 
-	if cfg.Cluster.ResultsDir == "" {
-		cfg.Cluster.ResultsDir = filepath.Join(".", "results", time.Now().Format("20060102-150405"))
+	if err := config.ApplyRunID(cfg); err != nil {
+		return finalize(os.Stdout, "", nil, &UsageError{Err: err}, finalizeOpts{})
 	}
 	base := finalizeOpts{hasOptions: true, options: usedRunOptions(cfg, configPath, "")}
 	if err := os.MkdirAll(cfg.Cluster.ResultsDir, 0755); err != nil {
@@ -43,7 +42,13 @@ func RunTest(ctx context.Context, cfg *config.Config, testType, configPath strin
 		return finalize(os.Stdout, cfg.Cluster.ResultsDir, nil, fmt.Errorf("create k8s client: %w", err), base)
 	}
 
-	if err := k8s.EnsureNamespace(ctx, client, cfg.Cluster.Namespace); err != nil {
+	log.Printf("Run %s: namespace %s, results %s", cfg.Cluster.RunID, cfg.Cluster.Namespace, cfg.Cluster.ResultsDir)
+	if cfg.Cluster.InitialCleanup {
+		log.Printf("Initial cleanup: resetting namespace %s (clearing leftovers)", cfg.Cluster.Namespace)
+		if err := k8s.ResetNamespace(ctx, client, cfg.Cluster.Namespace, cfg.Cluster.WaitTimeout.Duration()); err != nil {
+			return finalize(os.Stdout, cfg.Cluster.ResultsDir, nil, fmt.Errorf("reset namespace: %w", err), base)
+		}
+	} else if err := k8s.EnsureNamespace(ctx, client, cfg.Cluster.Namespace); err != nil {
 		return finalize(os.Stdout, cfg.Cluster.ResultsDir, nil, fmt.Errorf("ensure namespace: %w", err), base)
 	}
 
@@ -2658,7 +2663,7 @@ spec:
 }
 
 func emitBlockClonePVCYAML(name, namespace, sc, size, sourcePVC, prefix string) {
- fmt.Printf(`apiVersion: v1
+	fmt.Printf(`apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: %s
@@ -2682,7 +2687,7 @@ spec:
 }
 
 func emitRestoreRWXPVCYAML(name, namespace, sc, size, snapName, prefix string) {
- fmt.Printf(`apiVersion: v1
+	fmt.Printf(`apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: %s

@@ -36,6 +36,7 @@ const (
 // The same bytes are written to summary.json and stdout.
 type AgentSummary struct {
 	SchemaVersion int            `json:"schemaVersion"`
+	RunID         string         `json:"runId,omitempty"`
 	Status        string         `json:"status"`
 	ExitCode      int            `json:"exitCode"`
 	ResultsDir    string         `json:"resultsDir,omitempty"`
@@ -55,6 +56,8 @@ type UsedOptions struct {
 	RBDNumPVC            int      `json:"rbd-num-pvc"`
 	CephFSNumPVC         int      `json:"cephfs-num-pvc"`
 	Namespace            string   `json:"namespace"`
+	RunID                string   `json:"run-id,omitempty"`
+	InitialCleanup       bool     `json:"initial-cleanup"`
 	RBDStorageClass      string   `json:"rbd-storage-class"`
 	CephFSStorageClass   string   `json:"cephfs-storage-class"`
 	PVCSize              string   `json:"pvc-size"`
@@ -116,6 +119,8 @@ type objectOnlyOptions struct {
 	Recipe               string `json:"recipe,omitempty"`
 	Kubeconfig           string `json:"kubeconfig"`
 	Namespace            string `json:"namespace"`
+	RunID                string `json:"run-id,omitempty"`
+	InitialCleanup       bool   `json:"initial-cleanup"`
 	Prefix               string `json:"prefix"`
 	ResultsDir           string `json:"results-dir,omitempty"`
 	Timeout              string `json:"timeout"`
@@ -157,6 +162,8 @@ func (o UsedOptions) MarshalJSON() ([]byte, error) {
 		Recipe:                 o.Recipe,
 		Kubeconfig:             o.Kubeconfig,
 		Namespace:              o.Namespace,
+		RunID:                  o.RunID,
+		InitialCleanup:         o.InitialCleanup,
 		Prefix:                 o.Prefix,
 		ResultsDir:             o.ResultsDir,
 		Timeout:                o.Timeout,
@@ -289,7 +296,7 @@ func EmitAgentSummary(w io.Writer, s AgentSummary) error {
 	}
 	var writeErr error
 	if s.ResultsDir != "" {
-		path := filepath.Join(s.ResultsDir, "summary.json")
+		path := filepath.Join(s.ResultsDir, SummaryFileName(s.RunID))
 		if err := os.WriteFile(path, data, 0644); err != nil {
 			writeErr = fmt.Errorf("write %s: %w", path, err)
 		}

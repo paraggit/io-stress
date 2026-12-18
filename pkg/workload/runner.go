@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -23,13 +22,13 @@ func Run(ctx context.Context, cfg *config.Config, configPath, recipe string) err
 	config.ApplyWriteVerify(cfg)
 	config.ApplySetupOnly(cfg)
 	config.ApplyObjectOnly(cfg)
+	if err := config.ApplyRunID(cfg); err != nil {
+		return finalize(os.Stdout, "", nil, &UsageError{Err: err}, finalizeOpts{})
+	}
 	if err := EnsureObjectSeed(cfg); err != nil {
 		return finalize(os.Stdout, "", nil, err, finalizeOpts{})
 	}
 
-	if cfg.Cluster.ResultsDir == "" {
-		cfg.Cluster.ResultsDir = filepath.Join(".", "results", time.Now().Format("20060102-150405"))
-	}
 	base := finalizeOpts{hasOptions: true, options: usedRunOptions(cfg, configPath, recipe)}
 	if err := os.MkdirAll(cfg.Cluster.ResultsDir, 0755); err != nil {
 		return finalize(os.Stdout, "", nil, fmt.Errorf("create results dir: %w", err), base)
@@ -63,14 +62,17 @@ func Run(ctx context.Context, cfg *config.Config, configPath, recipe string) err
 // previous exit path. Object runs write the report once work has started.
 func execute(ctx context.Context, cfg *config.Config, client *k8s.Client, base finalizeOpts) ([]report.JobResult, error, finalizeOpts) {
 	opts := base
+	log.Printf("Run %s: namespace %s, results %s", cfg.Cluster.RunID, cfg.Cluster.Namespace, cfg.Cluster.ResultsDir)
 	if resetNamespace(cfg) {
-		log.Printf("Resetting namespace %s (clearing leftovers)", cfg.Cluster.Namespace)
+		log.Printf("Initial cleanup: resetting namespace %s (clearing leftovers)", cfg.Cluster.Namespace)
 		cleanupObjectResources(ctx, client, cfg)
 		if err := k8s.ResetNamespace(ctx, client, cfg.Cluster.Namespace, cfg.Cluster.WaitTimeout.Duration()); err != nil {
 			return nil, fmt.Errorf("reset namespace: %w", err), opts
 		}
 	} else {
-		log.Printf("object resume: not deleting namespace %s", cfg.Cluster.Namespace)
+		if cfg.Tools.Object.Resume {
+			log.Printf("object resume: not deleting namespace %s", cfg.Cluster.Namespace)
+		}
 		if err := k8s.EnsureNamespace(ctx, client, cfg.Cluster.Namespace); err != nil {
 			return nil, err, opts
 		}
@@ -143,9 +145,10 @@ func phase1SkipNotice(cfg *config.Config) string {
 }
 
 // resetNamespace reports whether this run deletes and recreates the namespace
-// before doing any work. An object resume reuses the claims that live there.
+// before doing any work. That happens only when --initial-cleanup is set. An
+// object resume reuses the claims that live there, so it never resets.
 func resetNamespace(cfg *config.Config) bool {
-	return cfg == nil || !cfg.Tools.Object.Resume
+	return cfg != nil && cfg.Cluster.InitialCleanup && !cfg.Tools.Object.Resume
 }
 
 func joinCleanup(runErr, cerr error) error {

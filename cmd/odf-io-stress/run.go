@@ -22,6 +22,12 @@ var (
 	startTestRun = workload.RunTest
 )
 
+const (
+	namespaceUsage      = "Kubernetes namespace. When not set, the run id is appended to the default (odf-io-stress-<run-id>)"
+	runIDUsage          = "Run id appended to every resource name, the namespace (unless --namespace is set), and the results directory and files (default: random 8 hex characters)"
+	initialCleanupUsage = "Delete and recreate the namespace before the run starts (default: leave existing resources alone)"
+)
+
 type runFlagMode int
 
 const (
@@ -240,6 +246,9 @@ func prepareTestRun(cmd *cobra.Command, testType string) (*config.Config, error)
 	if err := config.Validate(cfg); err != nil {
 		return nil, err
 	}
+	if err := config.ApplyRunID(cfg); err != nil {
+		return nil, err
+	}
 	return cfg, nil
 }
 
@@ -261,7 +270,13 @@ func addTestFlags(fs *pflag.FlagSet) {
 		fs.String("kubeconfig", def.Cluster.Kubeconfig, "Path to kubeconfig (default: KUBECONFIG or ~/.kube/config)")
 	}
 	if fs.Lookup("namespace") == nil {
-		fs.StringP("namespace", "N", def.Cluster.Namespace, "Kubernetes namespace")
+		fs.StringP("namespace", "N", def.Cluster.Namespace, namespaceUsage)
+	}
+	if fs.Lookup("run-id") == nil {
+		fs.String("run-id", "", runIDUsage)
+	}
+	if fs.Lookup("initial-cleanup") == nil {
+		fs.Bool("initial-cleanup", def.Cluster.InitialCleanup, initialCleanupUsage)
 	}
 	if fs.Lookup("prefix") == nil {
 		fs.StringP("prefix", "p", def.Cluster.Prefix, "Resource name prefix")
@@ -395,6 +410,9 @@ func prepareRun(cmd *cobra.Command, workloadName, backend string) (*config.Confi
 	config.ApplyWriteVerify(cfg)
 	config.ApplySetupOnly(cfg)
 	config.ApplyObjectOnly(cfg)
+	if err := config.ApplyRunID(cfg); err != nil {
+		return nil, err
+	}
 	if err := workload.EnsureObjectSeed(cfg); err != nil {
 		return nil, err
 	}
@@ -449,7 +467,9 @@ func addRunFlags(fs *pflag.FlagSet, mode runFlagMode) {
 		fs.String("recipe", "", "Named run: smoke, write-verify, app-vm, app-database, or full. Explicit flags override it")
 	}
 	fs.String("kubeconfig", def.Cluster.Kubeconfig, "Path to kubeconfig (default: KUBECONFIG or ~/.kube/config)")
-	fs.StringP("namespace", "N", def.Cluster.Namespace, "Kubernetes namespace")
+	fs.StringP("namespace", "N", def.Cluster.Namespace, namespaceUsage)
+	fs.String("run-id", "", runIDUsage)
+	fs.Bool("initial-cleanup", def.Cluster.InitialCleanup, initialCleanupUsage)
 	fs.StringP("prefix", "p", def.Cluster.Prefix, "Resource name prefix")
 	fs.String("results-dir", def.Cluster.ResultsDir, "Directory for report.json and summary.json (default: results/<timestamp>)")
 	fs.DurationP("timeout", "t", def.Cluster.WaitTimeout.Duration(), "Wait timeout for PVC/pod readiness")
