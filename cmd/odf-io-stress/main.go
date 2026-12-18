@@ -131,13 +131,13 @@ Flags:
 		},
 	}
 	testExampleCmd := &cobra.Command{
-		Use:           "test [snapshot-lifecycle|clone-lifecycle]",
-		Short:         "Print snapshot-lifecycle or clone-lifecycle run examples",
-		Long:          "Print snapshot-lifecycle or clone-lifecycle run examples. Does not touch the cluster.",
-		Example:       "  odf-io-stress example test\n  odf-io-stress example test snapshot-lifecycle\n  odf-io-stress example test clone-lifecycle",
+		Use:           "test [snapshot-lifecycle|clone-lifecycle|snapshot-inflight-io|clone-expand-lifecycle|clone-flatten-stress|snapshot-fork-lifecycle|block-lifecycle|snapshot-burst-storm|cephfs-rwx-lifecycle]",
+		Short:         "Print lifecycle test run examples",
+		Long:          "Print lifecycle test run examples. Does not touch the cluster.",
+		Example:       "  odf-io-stress example test\n  odf-io-stress example test snapshot-lifecycle\n  odf-io-stress example test clone-lifecycle\n  odf-io-stress example test snapshot-inflight-io",
 		SilenceErrors: true,
 		Args:          cobra.MaximumNArgs(1),
-		ValidArgs:     []string{"snapshot-lifecycle", "clone-lifecycle"},
+		ValidArgs:     []string{"snapshot-lifecycle", "clone-lifecycle", "snapshot-inflight-io", "clone-expand-lifecycle", "clone-flatten-stress", "snapshot-fork-lifecycle", "block-lifecycle", "snapshot-burst-storm", "cephfs-rwx-lifecycle"},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := ""
 			if len(args) == 1 {
@@ -149,6 +149,13 @@ Flags:
 	testExampleCmd.AddCommand(
 		newTestExampleCmd("snapshot-lifecycle", "Print snapshot-lifecycle run examples"),
 		newTestExampleCmd("clone-lifecycle", "Print clone-lifecycle run examples"),
+		newTestExampleCmd("snapshot-inflight-io", "Print snapshot-inflight-io run examples"),
+		newTestExampleCmd("clone-expand-lifecycle", "Print clone-expand-lifecycle run examples"),
+		newTestExampleCmd("clone-flatten-stress", "Print clone-flatten-stress run examples"),
+		newTestExampleCmd("snapshot-fork-lifecycle", "Print snapshot-fork-lifecycle run examples"),
+		newTestExampleCmd("block-lifecycle", "Print block-lifecycle run examples"),
+		newTestExampleCmd("snapshot-burst-storm", "Print snapshot-burst-storm run examples"),
+		newTestExampleCmd("cephfs-rwx-lifecycle", "Print cephfs-rwx-lifecycle run examples"),
 	)
 	exampleCmd.AddCommand(
 		workloadCmd,
@@ -157,6 +164,13 @@ Flags:
 		testExampleCmd,
 		newTestExampleCmd("snapshot-lifecycle", "Print snapshot-lifecycle run examples"),
 		newTestExampleCmd("clone-lifecycle", "Print clone-lifecycle run examples"),
+		newTestExampleCmd("snapshot-inflight-io", "Print snapshot-inflight-io run examples"),
+		newTestExampleCmd("clone-expand-lifecycle", "Print clone-expand-lifecycle run examples"),
+		newTestExampleCmd("clone-flatten-stress", "Print clone-flatten-stress run examples"),
+		newTestExampleCmd("snapshot-fork-lifecycle", "Print snapshot-fork-lifecycle run examples"),
+		newTestExampleCmd("block-lifecycle", "Print block-lifecycle run examples"),
+		newTestExampleCmd("snapshot-burst-storm", "Print snapshot-burst-storm run examples"),
+		newTestExampleCmd("cephfs-rwx-lifecycle", "Print cephfs-rwx-lifecycle run examples"),
 	)
 
 	rootCmd.AddCommand(runCmd, genCmd, optCmd, workerCmd, exampleCmd)
@@ -229,12 +243,17 @@ Flags:
 
 func printTestExamples(w io.Writer, name string) error {
 	if name == "" {
-		_, err := fmt.Fprintf(w, "# snapshot-lifecycle\n%s# clone-lifecycle\n%s", testExamples["snapshot-lifecycle"], testExamples["clone-lifecycle"])
+		_, err := fmt.Fprintf(w, "# snapshot-lifecycle\n%s# clone-lifecycle\n%s# snapshot-inflight-io\n%s# clone-expand-lifecycle\n%s# clone-flatten-stress\n%s# snapshot-fork-lifecycle\n%s# block-lifecycle\n%s# snapshot-burst-storm\n%s# cephfs-rwx-lifecycle\n%s",
+			testExamples["snapshot-lifecycle"], testExamples["clone-lifecycle"],
+			testExamples["snapshot-inflight-io"], testExamples["clone-expand-lifecycle"],
+			testExamples["clone-flatten-stress"], testExamples["snapshot-fork-lifecycle"],
+			testExamples["block-lifecycle"], testExamples["snapshot-burst-storm"],
+			testExamples["cephfs-rwx-lifecycle"])
 		return err
 	}
 	text, ok := testExamples[name]
 	if !ok {
-		return &plainUsageError{msg: fmt.Sprintf("unknown test %q\n\n  odf-io-stress example test snapshot-lifecycle\n  odf-io-stress example test clone-lifecycle", name)}
+		return &plainUsageError{msg: fmt.Sprintf("unknown test %q\n\n  odf-io-stress example test snapshot-lifecycle\n  odf-io-stress example test clone-lifecycle\n  odf-io-stress example test snapshot-inflight-io\n  odf-io-stress example test clone-expand-lifecycle\n  odf-io-stress example test clone-flatten-stress\n  odf-io-stress example test snapshot-fork-lifecycle\n  odf-io-stress example test block-lifecycle\n  odf-io-stress example test snapshot-burst-storm\n  odf-io-stress example test cephfs-rwx-lifecycle", name)}
 	}
 	_, err := fmt.Fprint(w, text)
 	return err

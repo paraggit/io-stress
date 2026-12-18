@@ -23,6 +23,16 @@ func TestExampleWorkloadPrintsCatalog(t *testing.T) {
 		{name: "clone-lifecycle", args: []string{"example", "clone-lifecycle"}, want: cloneLifecycleExamples},
 		{name: "test snapshot-lifecycle", args: []string{"example", "test", "snapshot-lifecycle"}, want: snapshotLifecycleExamples},
 		{name: "test clone-lifecycle", args: []string{"example", "test", "clone-lifecycle"}, want: cloneLifecycleExamples},
+		{name: "snapshot-inflight-io", args: []string{"example", "snapshot-inflight-io"}, want: snapshotInflightExamples},
+		{name: "clone-expand-lifecycle", args: []string{"example", "clone-expand-lifecycle"}, want: cloneExpandExamples},
+		{name: "clone-flatten-stress", args: []string{"example", "clone-flatten-stress"}, want: cloneFlattenExamples},
+		{name: "snapshot-fork-lifecycle", args: []string{"example", "snapshot-fork-lifecycle"}, want: snapshotForkExamples},
+		{name: "block-lifecycle", args: []string{"example", "block-lifecycle"}, want: blockLifecycleExamples},
+		{name: "snapshot-burst-storm", args: []string{"example", "snapshot-burst-storm"}, want: snapshotBurstExamples},
+		{name: "cephfs-rwx-lifecycle", args: []string{"example", "cephfs-rwx-lifecycle"}, want: cephfsRWXExamples},
+		{name: "test block-lifecycle", args: []string{"example", "test", "block-lifecycle"}, want: blockLifecycleExamples},
+		{name: "test snapshot-burst-storm", args: []string{"example", "test", "snapshot-burst-storm"}, want: snapshotBurstExamples},
+		{name: "test cephfs-rwx-lifecycle", args: []string{"example", "test", "cephfs-rwx-lifecycle"}, want: cephfsRWXExamples},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -47,7 +57,7 @@ func TestExampleWorkloadWithNoNamePrintsBoth(t *testing.T) {
 
 func TestExampleTestWithNoNamePrintsBoth(t *testing.T) {
 	got := runExample(t, []string{"example", "test"})
-	want := "# snapshot-lifecycle\n" + snapshotLifecycleExamples + "# clone-lifecycle\n" + cloneLifecycleExamples
+	want := "# snapshot-lifecycle\n" + snapshotLifecycleExamples + "# clone-lifecycle\n" + cloneLifecycleExamples + "# snapshot-inflight-io\n" + snapshotInflightExamples + "# clone-expand-lifecycle\n" + cloneExpandExamples + "# clone-flatten-stress\n" + cloneFlattenExamples + "# snapshot-fork-lifecycle\n" + snapshotForkExamples + "# block-lifecycle\n" + blockLifecycleExamples + "# snapshot-burst-storm\n" + snapshotBurstExamples + "# cephfs-rwx-lifecycle\n" + cephfsRWXExamples
 	if got != want {
 		t.Fatalf("stdout:\n%s\nwant:\n%s", got, want)
 	}
@@ -452,4 +462,80 @@ const cloneLifecycleExamples = `# Default clone lifecycle run (depth 1, 10 itera
 
 # Specify results directory
 ./odf-io-stress run test clone-lifecycle --depth 4 --run-loop 10 --results-dir results/clone-lifecycle
+`
+
+const snapshotInflightExamples = `# Default in-flight I/O snapshot test (Critical scenario)
+./odf-io-stress run test snapshot-inflight-io
+
+# Run 4 parallel in-flight snapshot operations across 10 loops
+./odf-io-stress run test snapshot-inflight-io --count 4 --run-loop 10
+
+# Preview manifests without creating resources
+./odf-io-stress run test snapshot-inflight-io --count 2 --run-loop 1 --dry-run
+`
+
+const cloneExpandExamples = `# Default clone with volume expansion test (High scenario)
+./odf-io-stress run test clone-expand-lifecycle
+
+# Configure depth and expand factor (2x size multiplier at each level)
+./odf-io-stress run test clone-expand-lifecycle --depth 3 --expand-factor 2 --run-loop 5
+
+# Preview manifests with expansion
+./odf-io-stress run test clone-expand-lifecycle --depth 3 --expand-factor 2 --dry-run
+`
+
+const cloneFlattenExamples = `# Default parent deletion and asynchronous flattening stress (High scenario)
+./odf-io-stress run test clone-flatten-stress
+
+# Configure depth and parallel operations
+./odf-io-stress run test clone-flatten-stress --depth 4 --count 3 --run-loop 5
+
+# Preview manifests
+./odf-io-stress run test clone-flatten-stress --depth 3 --count 2 --dry-run
+`
+
+const snapshotForkExamples = `# Default snapshot fork divergence and branch isolation test (High scenario)
+./odf-io-stress run test snapshot-fork-lifecycle
+
+# Configure iterations and parallel branches
+./odf-io-stress run test snapshot-fork-lifecycle --count 4 --run-loop 10
+
+# Preview manifests
+./odf-io-stress run test snapshot-fork-lifecycle --count 2 --run-loop 1 --dry-run
+`
+
+const blockLifecycleExamples = `# Default raw block mode snapshot and clone lifecycle test (Medium scenario)
+./odf-io-stress run test block-lifecycle
+
+# Configure depth and iterations for raw block volumes
+./odf-io-stress run test block-lifecycle --depth 4 --run-loop 10
+
+# Configure parallel block clone operations
+./odf-io-stress run test block-lifecycle --depth 3 --count 4 --run-loop 5
+
+# Preview manifests
+./odf-io-stress run test block-lifecycle --depth 2 --count 2 --dry-run
+`
+
+const snapshotBurstExamples = `# Default snapshot burst and rate-limiting storm test (Medium scenario)
+./odf-io-stress run test snapshot-burst-storm
+
+# Run 4 parallel burst storms of 10 simultaneous snapshots
+./odf-io-stress run test snapshot-burst-storm --count 4 --run-loop 5
+
+# Preview manifests
+./odf-io-stress run test snapshot-burst-storm --count 2 --dry-run
+`
+
+const cephfsRWXExamples = `# Default CephFS ReadWriteMany multi-pod snapshot and clone test (Medium scenario)
+./odf-io-stress run test cephfs-rwx-lifecycle
+
+# Configure iterations and parallel RWX volumes
+./odf-io-stress run test cephfs-rwx-lifecycle --count 4 --run-loop 10
+
+# Custom CephFS StorageClass
+./odf-io-stress run test cephfs-rwx-lifecycle --cephfs-storage-class ocs-storagecluster-cephfs --count 2
+
+# Preview manifests
+./odf-io-stress run test cephfs-rwx-lifecycle --count 2 --dry-run
 `

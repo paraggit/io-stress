@@ -118,6 +118,129 @@ func TestDryRunTestCloneLifecycleWithCount(t *testing.T) {
 	}
 }
 
+func TestDryRunTestSnapshotInFlightIO(t *testing.T) {
+	cfg := config.NewDefault()
+	cfg.Cluster.RunLoop = 1
+	cfg.Cluster.Count = 2
+	cfg.Cluster.Prefix = "test-inflight"
+
+	out := captureStdout(t, func() {
+		if err := DryRunTest(cfg, "snapshot-inflight-io"); err != nil {
+			t.Fatalf("DryRunTest snapshot-inflight-io: %v", err)
+		}
+	})
+
+	if !strings.Contains(out, "test-inflight-inflight-src-pvc-l1-c1") || !strings.Contains(out, "test-inflight-inflight-snap-l1-c1") || !strings.Contains(out, "test-inflight-inflight-restore-pvc-l1-c1") {
+		t.Errorf("output missing inflight snapshot manifests:\n%s", out)
+	}
+}
+
+func TestDryRunTestCloneExpandLifecycle(t *testing.T) {
+	cfg := config.NewDefault()
+	cfg.Cluster.Depth = 2
+	cfg.Cluster.RunLoop = 1
+	cfg.Cluster.Count = 2
+	cfg.Cluster.ExpandFactor = 2
+	cfg.Cluster.Prefix = "test-expand"
+
+	out := captureStdout(t, func() {
+		if err := DryRunTest(cfg, "clone-expand-lifecycle"); err != nil {
+			t.Fatalf("DryRunTest clone-expand-lifecycle: %v", err)
+		}
+	})
+
+	if !strings.Contains(out, "test-expand-expand-src-pvc-l1-c1") || !strings.Contains(out, "test-expand-expand-clone-pvc-l1-c1-d1") || !strings.Contains(out, "test-expand-expand-clone-pvc-l1-c1-d2") {
+		t.Errorf("output missing clone expand manifests:\n%s", out)
+	}
+}
+
+func TestDryRunTestCloneFlattenStress(t *testing.T) {
+	cfg := config.NewDefault()
+	cfg.Cluster.Depth = 3
+	cfg.Cluster.RunLoop = 1
+	cfg.Cluster.Count = 1
+	cfg.Cluster.Prefix = "test-flatten"
+
+	out := captureStdout(t, func() {
+		if err := DryRunTest(cfg, "clone-flatten-stress"); err != nil {
+			t.Fatalf("DryRunTest clone-flatten-stress: %v", err)
+		}
+	})
+
+	if !strings.Contains(out, "test-flatten-flat-src-pvc-l1-c1") || !strings.Contains(out, "test-flatten-flat-leaf-pvc-l1-c1") {
+		t.Errorf("output missing clone flatten manifests:\n%s", out)
+	}
+}
+
+func TestDryRunTestSnapshotForkLifecycle(t *testing.T) {
+	cfg := config.NewDefault()
+	cfg.Cluster.RunLoop = 1
+	cfg.Cluster.Count = 2
+	cfg.Cluster.Prefix = "test-fork"
+
+	out := captureStdout(t, func() {
+		if err := DryRunTest(cfg, "snapshot-fork-lifecycle"); err != nil {
+			t.Fatalf("DryRunTest snapshot-fork-lifecycle: %v", err)
+		}
+	})
+
+	if !strings.Contains(out, "test-fork-fork-snap-a-l1-c1") || !strings.Contains(out, "test-fork-fork-snap-b-l1-c1") || !strings.Contains(out, "test-fork-fork-clone-a-pvc-l1-c1") || !strings.Contains(out, "test-fork-fork-clone-b-pvc-l1-c1") {
+		t.Errorf("output missing snapshot fork manifests:\n%s", out)
+	}
+}
+
+func TestDryRunTestBlockLifecycle(t *testing.T) {
+	cfg := config.NewDefault()
+	cfg.Cluster.Depth = 2
+	cfg.Cluster.RunLoop = 1
+	cfg.Cluster.Count = 1
+	cfg.Cluster.Prefix = "test-block"
+
+	out := captureStdout(t, func() {
+		if err := DryRunTest(cfg, "block-lifecycle"); err != nil {
+			t.Fatalf("DryRunTest block-lifecycle: %v", err)
+		}
+	})
+
+	if !strings.Contains(out, "test-block-block-src-pvc-l1-c1") || !strings.Contains(out, "test-block-block-clone-pvc-l1-c1-d1") || !strings.Contains(out, "volumeMode: Block") {
+		t.Errorf("output missing block lifecycle manifests:\n%s", out)
+	}
+}
+
+func TestDryRunTestSnapshotBurstStorm(t *testing.T) {
+	cfg := config.NewDefault()
+	cfg.Cluster.RunLoop = 1
+	cfg.Cluster.Count = 1
+	cfg.Cluster.Prefix = "test-burst"
+
+	out := captureStdout(t, func() {
+		if err := DryRunTest(cfg, "snapshot-burst-storm"); err != nil {
+			t.Fatalf("DryRunTest snapshot-burst-storm: %v", err)
+		}
+	})
+
+	if !strings.Contains(out, "test-burst-burst-src-pvc-l1-c1") || !strings.Contains(out, "test-burst-burst-snap-l1-c1-b1") || !strings.Contains(out, "test-burst-burst-snap-l1-c1-b10") || !strings.Contains(out, "test-burst-burst-verify-pvc-l1-c1") {
+		t.Errorf("output missing snapshot burst storm manifests:\n%s", out)
+	}
+}
+
+func TestDryRunTestCephFSRWXLifecycle(t *testing.T) {
+	cfg := config.NewDefault()
+	cfg.Cluster.RunLoop = 1
+	cfg.Cluster.Count = 1
+	cfg.Cluster.Prefix = "test-rwx"
+
+	out := captureStdout(t, func() {
+		if err := DryRunTest(cfg, "cephfs-rwx-lifecycle"); err != nil {
+			t.Fatalf("DryRunTest cephfs-rwx-lifecycle: %v", err)
+		}
+	})
+
+	if !strings.Contains(out, "test-rwx-rwx-src-pvc-l1-c1") || !strings.Contains(out, "ReadWriteMany") || !strings.Contains(out, "test-rwx-rwx-snap-l1-c1") || !strings.Contains(out, "test-rwx-rwx-clone-pvc-l1-c1") {
+		t.Errorf("output missing cephfs rwx manifests:\n%s", out)
+	}
+}
+
 func captureStdout(t *testing.T, fn func()) string {
 	t.Helper()
 	r, w, err := os.Pipe()

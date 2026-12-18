@@ -60,6 +60,20 @@ func RunTest(ctx context.Context, cfg *config.Config, testType, configPath strin
 		testErr = runSnapshotLifecycleTest(ctx, cfg, client, collector)
 	case "clone-lifecycle":
 		testErr = runCloneLifecycleTest(ctx, cfg, client, collector)
+	case "snapshot-inflight-io":
+		testErr = runSnapshotInFlightIOTest(ctx, cfg, client, collector)
+	case "clone-expand-lifecycle":
+		testErr = runCloneExpandLifecycleTest(ctx, cfg, client, collector)
+	case "clone-flatten-stress":
+		testErr = runCloneFlattenStressTest(ctx, cfg, client, collector)
+	case "snapshot-fork-lifecycle":
+		testErr = runSnapshotForkLifecycleTest(ctx, cfg, client, collector)
+	case "block-lifecycle":
+		testErr = runBlockLifecycleTest(ctx, cfg, client, collector)
+	case "snapshot-burst-storm":
+		testErr = runSnapshotBurstStormTest(ctx, cfg, client, collector)
+	case "cephfs-rwx-lifecycle":
+		testErr = runCephFSRWXLifecycleTest(ctx, cfg, client, collector)
 	default:
 		testErr = fmt.Errorf("unknown test type %q", testType)
 	}
@@ -695,6 +709,1616 @@ func runCloneLifecycleTest(ctx context.Context, cfg *config.Config, client *k8s.
 	return firstErr
 }
 
+func runSnapshotInFlightIOTest(ctx context.Context, cfg *config.Config, client *k8s.Client, collector *report.Collector) error {
+	log.Printf("═══ SNAPSHOT IN-FLIGHT I/O TEST (CRITICAL): run-loop=%d, count=%d ═══", cfg.Cluster.RunLoop, cfg.Cluster.Count)
+
+	storageClass := cfg.Cluster.RBD.StorageClass
+	if storageClass == "" {
+		storageClass = "ocs-storagecluster-ceph-rbd"
+	}
+
+	snapClass := cfg.Cluster.SnapshotClass
+	if snapClass == "" {
+		detected, err := k8s.DetectSnapshotClass(ctx, client, "rbd.csi.ceph.com")
+		if err == nil && detected != "" {
+			snapClass = detected
+		} else {
+			detected, _ = k8s.DetectSnapshotClass(ctx, client, "cephfs.csi.ceph.com")
+			if detected != "" {
+				snapClass = detected
+			} else {
+				detected, _ = k8s.DetectAnySnapshotClass(ctx, client)
+				if detected != "" {
+					snapClass = detected
+				}
+			}
+		}
+	}
+	if snapClass == "" {
+		err := fmt.Errorf("no VolumeSnapshotClass found for snapshot in-flight test")
+		collector.Add(report.JobResult{
+			Pod:        "snapshot-inflight-test",
+			Job:        "snapshot-class-detect",
+			Category:   "lifecycle",
+			Status:     "fail",
+			Error:      err.Error(),
+			Storage:    "rbd",
+			VolumeMode: "Filesystem",
+		})
+		return err
+	}
+
+	var firstErr error
+	var errMu sync.Mutex
+	for loop := 1; loop <= cfg.Cluster.RunLoop; loop++ {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+
+		log.Printf("─── [Loop %d/%d] Starting snapshot in-flight I/O test (count=%d) ───", loop, cfg.Cluster.RunLoop, cfg.Cluster.Count)
+
+		var eg errgroup.Group
+		for c := 1; c <= cfg.Cluster.Count; c++ {
+			c := c
+			eg.Go(func() error {
+				srcPVCName := fmt.Sprintf("%s-inflight-src-pvc-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				srcPodName := fmt.Sprintf("%s-inflight-src-pod-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				snapName := fmt.Sprintf("%s-inflight-snap-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				restorePVCName := fmt.Sprintf("%s-inflight-restore-pvc-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				restorePodName := fmt.Sprintf("%s-inflight-restore-pod-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+
+				createdPods := []string{}
+				createdPVCs := []string{}
+				createdSnapshots := []string{}
+
+				// 1. Create source PVC
+				err := k8s.CreatePVC(ctx, client, k8s.PVCSpec{
+					Name:         srcPVCName,
+					Namespace:    cfg.Cluster.Namespace,
+					StorageClass: storageClass,
+					Size:         cfg.Cluster.PVCSize,
+					VolumeMode:   corev1.PersistentVolumeFilesystem,
+					AccessModes:  []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+					Labels:       map[string]string{"app": cfg.Cluster.Prefix, "role": "inflight-src", "loop": fmt.Sprintf("%d", loop), "count": fmt.Sprintf("%d", c)},
+				})
+				if err != nil {
+					log.Printf("[Loop %d/Count %d] FAIL create source PVC %s: %v", loop, c, srcPVCName, err)
+					return err
+				}
+				createdPVCs = append(createdPVCs, srcPVCName)
+
+				if err := k8s.WaitPVCBound(ctx, client, cfg.Cluster.Namespace, srcPVCName, cfg.Cluster.WaitTimeout.Duration()); err != nil {
+					log.Printf("[Loop %d/Count %d] FAIL wait source PVC %s bound: %v", loop, c, srcPVCName, err)
+					return err
+				}
+
+				// Create source pod
+				err = k8s.CreatePod(ctx, client, k8s.PodSpec{
+					Name:       srcPodName,
+					Namespace:  cfg.Cluster.Namespace,
+					Image:      cfg.Tools.FIO.Image,
+					PVCName:    srcPVCName,
+					VolumeMode: corev1.PersistentVolumeFilesystem,
+					Labels:     map[string]string{"app": cfg.Cluster.Prefix, "role": "inflight-src"},
+				})
+				if err != nil {
+					log.Printf("[Loop %d/Count %d] FAIL create source pod %s: %v", loop, c, srcPodName, err)
+					return err
+				}
+				createdPods = append(createdPods, srcPodName)
+
+				if err := k8s.WaitPodReady(ctx, client, cfg.Cluster.Namespace, srcPodName, cfg.Cluster.WaitTimeout.Duration()); err != nil {
+					log.Printf("[Loop %d/Count %d] FAIL wait source pod %s ready: %v", loop, c, srcPodName, err)
+					return err
+				}
+
+				srcPodInfo := PodInfo{
+					Index:       loop*1000 + c,
+					Name:        srcPodName,
+					StorageType: "rbd",
+					VolumeMode:  corev1.PersistentVolumeFilesystem,
+					Target:      "/mnt/data/fio.dat",
+					PVCName:     srcPVCName,
+				}
+
+				// Seed initial base data
+				baseSeed := fmt.Sprintf("%d", (loop*1000+c)*100)
+				seedRes := executeFIOJob(ctx, client, srcPodInfo, seedJobWithRandSeed(cfg, "Filesystem", baseSeed), cfg, collector)
+				if seedRes.Status != "pass" {
+					log.Printf("[Loop %d/Count %d] FAIL initial seed on %s: %s", loop, c, srcPodName, seedRes.Error)
+					return fmt.Errorf("initial seed failed on %s: %s", srcPodName, seedRes.Error)
+				}
+				syncPodFilesystem(ctx, client, cfg.Cluster.Namespace, srcPodName)
+
+				// 2. Start continuous active in-flight I/O workload
+				log.Printf("[Loop %d/Count %d] Starting in-flight background I/O on %s", loop, c, srcPodName)
+				sustainCtx, sustainCancel := context.WithCancel(ctx)
+				sustainDone := make(chan struct{})
+				go func() {
+					defer close(sustainDone)
+					startSustainWorkload(sustainCtx, client, cfg, srcPodInfo)
+				}()
+
+				// Allow I/O to run actively
+				time.Sleep(3 * time.Second)
+
+				// 3. Trigger snapshot creation while I/O is in-flight
+				log.Printf("[Loop %d/Count %d] Triggering snapshot %s while I/O is in-flight", loop, c, snapName)
+				err = k8s.CreateSnapshot(ctx, client, cfg.Cluster.Namespace, snapName, srcPVCName, snapClass)
+				if err != nil {
+					sustainCancel()
+					<-sustainDone
+					log.Printf("[Loop %d/Count %d] FAIL create snapshot %s during in-flight I/O: %v", loop, c, snapName, err)
+					collector.Add(report.JobResult{
+						Pod:        snapName,
+						Job:        "snapshot-inflight-create",
+						Category:   "lifecycle",
+						Status:     "fail",
+						Error:      err.Error(),
+						Storage:    "rbd",
+						VolumeMode: "Filesystem",
+					})
+					return err
+				}
+				createdSnapshots = append(createdSnapshots, snapName)
+
+				// 4. Wait for snapshot ReadyToUse
+				if err := k8s.WaitSnapshotReady(ctx, client, cfg.Cluster.Namespace, snapName, cfg.Cluster.ProvisionTimeout("rbd")); err != nil {
+					sustainCancel()
+					<-sustainDone
+					log.Printf("[Loop %d/Count %d] FAIL snapshot %s not ready during in-flight I/O: %v", loop, c, snapName, err)
+					collector.Add(report.JobResult{
+						Pod:        snapName,
+						Job:        "snapshot-inflight-ready",
+						Category:   "lifecycle",
+						Status:     "fail",
+						Error:      err.Error(),
+						Storage:    "rbd",
+						VolumeMode: "Filesystem",
+					})
+					return err
+				}
+
+				// Quiesce sustain I/O on source pod
+				sustainCancel()
+				<-sustainDone
+
+				collector.Add(report.JobResult{
+					Pod:        snapName,
+					Job:        "snapshot-inflight-ready",
+					Category:   "lifecycle",
+					Status:     "pass",
+					Storage:    "rbd",
+					VolumeMode: "Filesystem",
+				})
+				log.Printf("[Loop %d/Count %d] PASS VolumeSnapshot %s reached ReadyToUse during in-flight I/O", loop, c, snapName)
+
+				// 5. Restore snapshot to new PVC and verify crash-consistency
+				apiGroup := "snapshot.storage.k8s.io"
+				err = k8s.CreatePVC(ctx, client, k8s.PVCSpec{
+					Name:         restorePVCName,
+					Namespace:    cfg.Cluster.Namespace,
+					StorageClass: storageClass,
+					Size:         cfg.Cluster.PVCSize,
+					VolumeMode:   corev1.PersistentVolumeFilesystem,
+					AccessModes:  []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+					Labels:       map[string]string{"app": cfg.Cluster.Prefix, "role": "inflight-restore"},
+					DataSource: &corev1.TypedLocalObjectReference{
+						APIGroup: &apiGroup,
+						Kind:     "VolumeSnapshot",
+						Name:     snapName,
+					},
+				})
+				if err != nil {
+					log.Printf("[Loop %d/Count %d] FAIL restore PVC %s from in-flight snapshot %s: %v", loop, c, restorePVCName, snapName, err)
+					return err
+				}
+				createdPVCs = append(createdPVCs, restorePVCName)
+
+				if err := k8s.WaitPVCBoundProgress(ctx, client, cfg.Cluster.Namespace, restorePVCName, cfg.Cluster.CloneTimeout.Duration()); err != nil {
+					log.Printf("[Loop %d/Count %d] FAIL wait restored PVC %s: %v", loop, c, restorePVCName, err)
+					return err
+				}
+
+				err = k8s.CreatePod(ctx, client, k8s.PodSpec{
+					Name:       restorePodName,
+					Namespace:  cfg.Cluster.Namespace,
+					Image:      cfg.Tools.FIO.Image,
+					PVCName:    restorePVCName,
+					VolumeMode: corev1.PersistentVolumeFilesystem,
+					Labels:     map[string]string{"app": cfg.Cluster.Prefix, "role": "inflight-restore"},
+				})
+				if err != nil {
+					log.Printf("[Loop %d/Count %d] FAIL create restore pod %s: %v", loop, c, restorePodName, err)
+					return err
+				}
+				createdPods = append(createdPods, restorePodName)
+
+				if err := k8s.WaitPodReady(ctx, client, cfg.Cluster.Namespace, restorePodName, cfg.Cluster.WaitTimeout.Duration()); err != nil {
+					log.Printf("[Loop %d/Count %d] FAIL wait restore pod %s ready: %v", loop, c, restorePodName, err)
+					return err
+				}
+
+				restorePodInfo := PodInfo{
+					Index:       loop*1000 + c,
+					Name:        restorePodName,
+					StorageType: "rbd",
+					VolumeMode:  corev1.PersistentVolumeFilesystem,
+					Target:      "/mnt/data/fio.dat",
+					PVCName:     restorePVCName,
+				}
+
+				// Verify base data integrity on restored volume
+				verifyJob := verifyJobWithRandSeed(cfg, "Filesystem", baseSeed)
+				verifyJob.Name = "snapshot-inflight-restore-verify"
+				verifyRes := executeFIOJob(ctx, client, restorePodInfo, verifyJob, cfg, collector)
+				if verifyRes.Status != "pass" {
+					log.Printf("[Loop %d/Count %d] FAIL crash-consistent verify on %s: %s", loop, c, restorePodName, verifyRes.Error)
+					return fmt.Errorf("crash-consistent verify on %s failed: %s", restorePodName, verifyRes.Error)
+				}
+
+				log.Printf("[Loop %d/Count %d] PASS restored snapshot %s verified crash-consistent", loop, c, snapName)
+
+				// Cleanup
+				if !cfg.Cluster.NoCleanup {
+					for _, p := range createdPods {
+						_ = k8s.DeletePod(ctx, client, cfg.Cluster.Namespace, p)
+					}
+					for _, pvc := range createdPVCs {
+						_ = k8s.DeletePVC(ctx, client, cfg.Cluster.Namespace, pvc)
+					}
+					for _, snap := range createdSnapshots {
+						_ = k8s.DeleteSnapshot(ctx, client, cfg.Cluster.Namespace, snap)
+					}
+				}
+
+				return nil
+			})
+		}
+
+		if err := eg.Wait(); err != nil {
+			errMu.Lock()
+			if firstErr == nil {
+				firstErr = err
+			}
+			errMu.Unlock()
+		}
+	}
+
+	log.Printf("═══ SNAPSHOT IN-FLIGHT I/O TEST COMPLETE ═══")
+	return firstErr
+}
+
+func runCloneExpandLifecycleTest(ctx context.Context, cfg *config.Config, client *k8s.Client, collector *report.Collector) error {
+	log.Printf("═══ CLONE EXPAND LIFECYCLE TEST (HIGH): depth=%d, run-loop=%d, count=%d, expand-factor=%d ═══",
+		cfg.Cluster.Depth, cfg.Cluster.RunLoop, cfg.Cluster.Count, cfg.Cluster.ExpandFactor)
+
+	storageClass := cfg.Cluster.RBD.StorageClass
+	if storageClass == "" {
+		storageClass = "ocs-storagecluster-ceph-rbd"
+	}
+
+	expandFactor := cfg.Cluster.ExpandFactor
+	if expandFactor < 2 {
+		expandFactor = 2
+	}
+
+	var firstErr error
+	var errMu sync.Mutex
+	for loop := 1; loop <= cfg.Cluster.RunLoop; loop++ {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+
+		log.Printf("─── [Loop %d/%d] Starting clone-and-expand test (depth=%d, factor=%d) ───", loop, cfg.Cluster.RunLoop, cfg.Cluster.Depth, expandFactor)
+
+		var eg errgroup.Group
+		for c := 1; c <= cfg.Cluster.Count; c++ {
+			c := c
+			eg.Go(func() error {
+				srcPVCName := fmt.Sprintf("%s-expand-src-pvc-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				srcPodName := fmt.Sprintf("%s-expand-src-pod-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+
+				createdPods := []string{}
+				createdPVCs := []string{}
+
+				// 1. Create source PVC
+				err := k8s.CreatePVC(ctx, client, k8s.PVCSpec{
+					Name:         srcPVCName,
+					Namespace:    cfg.Cluster.Namespace,
+					StorageClass: storageClass,
+					Size:         cfg.Cluster.PVCSize,
+					VolumeMode:   corev1.PersistentVolumeFilesystem,
+					AccessModes:  []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+					Labels:       map[string]string{"app": cfg.Cluster.Prefix, "role": "clone-expand-src", "loop": fmt.Sprintf("%d", loop), "count": fmt.Sprintf("%d", c)},
+				})
+				if err != nil {
+					log.Printf("[Loop %d/Count %d] FAIL create source PVC %s: %v", loop, c, srcPVCName, err)
+					return err
+				}
+				createdPVCs = append(createdPVCs, srcPVCName)
+
+				if err := k8s.WaitPVCBound(ctx, client, cfg.Cluster.Namespace, srcPVCName, cfg.Cluster.WaitTimeout.Duration()); err != nil {
+					log.Printf("[Loop %d/Count %d] FAIL wait source PVC %s bound: %v", loop, c, srcPVCName, err)
+					return err
+				}
+
+				// Create source pod
+				err = k8s.CreatePod(ctx, client, k8s.PodSpec{
+					Name:       srcPodName,
+					Namespace:  cfg.Cluster.Namespace,
+					Image:      cfg.Tools.FIO.Image,
+					PVCName:    srcPVCName,
+					VolumeMode: corev1.PersistentVolumeFilesystem,
+					Labels:     map[string]string{"app": cfg.Cluster.Prefix, "role": "clone-expand-src"},
+				})
+				if err != nil {
+					log.Printf("[Loop %d/Count %d] FAIL create source pod %s: %v", loop, c, srcPodName, err)
+					return err
+				}
+				createdPods = append(createdPods, srcPodName)
+
+				if err := k8s.WaitPodReady(ctx, client, cfg.Cluster.Namespace, srcPodName, cfg.Cluster.WaitTimeout.Duration()); err != nil {
+					log.Printf("[Loop %d/Count %d] FAIL wait source pod %s ready: %v", loop, c, srcPodName, err)
+					return err
+				}
+
+				srcPodInfo := PodInfo{
+					Index:       loop*1000 + c,
+					Name:        srcPodName,
+					StorageType: "rbd",
+					VolumeMode:  corev1.PersistentVolumeFilesystem,
+					Target:      "/mnt/data/fio.dat",
+					PVCName:     srcPVCName,
+				}
+
+				initialSeed := fmt.Sprintf("%d", (loop*1000+c)*100)
+				seedRes := executeFIOJob(ctx, client, srcPodInfo, seedJobWithRandSeed(cfg, "Filesystem", initialSeed), cfg, collector)
+				if seedRes.Status != "pass" {
+					log.Printf("[Loop %d/Count %d] FAIL initial seed on %s: %s", loop, c, srcPodName, seedRes.Error)
+					return fmt.Errorf("initial seed failed on %s: %s", srcPodName, seedRes.Error)
+				}
+
+				syncPodFilesystem(ctx, client, cfg.Cluster.Namespace, srcPodName)
+
+				currentParentPVC := srcPVCName
+				currentParentSize := cfg.Cluster.PVCSize
+				currentParentSeed := initialSeed
+
+				var chainErr error
+				for level := 1; level <= cfg.Cluster.Depth; level++ {
+					expandedSize, err := computeExpandedSize(currentParentSize, expandFactor)
+					if err != nil {
+						log.Printf("[Loop %d/Count %d] FAIL compute expanded size from %s: %v", loop, c, currentParentSize, err)
+						chainErr = err
+						break
+					}
+
+					clonePVCName := fmt.Sprintf("%s-expand-clone-pvc-l%d-c%d-d%d", cfg.Cluster.Prefix, loop, c, level)
+					clonePodName := fmt.Sprintf("%s-expand-clone-pod-l%d-c%d-d%d", cfg.Cluster.Prefix, loop, c, level)
+
+					log.Printf("[Loop %d/Count %d/Depth %d] Creating expanded clone %s (size %s -> %s) from %s",
+						loop, c, level, clonePVCName, currentParentSize, expandedSize, currentParentPVC)
+
+					err = k8s.CreatePVC(ctx, client, k8s.PVCSpec{
+						Name:         clonePVCName,
+						Namespace:    cfg.Cluster.Namespace,
+						StorageClass: storageClass,
+						Size:         expandedSize,
+						VolumeMode:   corev1.PersistentVolumeFilesystem,
+						AccessModes:  []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+						Labels:       map[string]string{"app": cfg.Cluster.Prefix, "role": "clone-expand", "loop": fmt.Sprintf("%d", loop), "depth": fmt.Sprintf("%d", level)},
+						DataSource: &corev1.TypedLocalObjectReference{
+							Kind: "PersistentVolumeClaim",
+							Name: currentParentPVC,
+						},
+					})
+					if err != nil {
+						log.Printf("[Loop %d/Count %d] FAIL create expanded clone PVC %s: %v", loop, c, clonePVCName, err)
+						chainErr = err
+						break
+					}
+					createdPVCs = append(createdPVCs, clonePVCName)
+
+					if err := k8s.WaitPVCBoundProgress(ctx, client, cfg.Cluster.Namespace, clonePVCName, cfg.Cluster.CloneTimeout.Duration()); err != nil {
+						log.Printf("[Loop %d/Count %d] FAIL wait expanded clone PVC %s: %v", loop, c, clonePVCName, err)
+						chainErr = err
+						break
+					}
+
+					err = k8s.CreatePod(ctx, client, k8s.PodSpec{
+						Name:       clonePodName,
+						Namespace:  cfg.Cluster.Namespace,
+						Image:      cfg.Tools.FIO.Image,
+						PVCName:    clonePVCName,
+						VolumeMode: corev1.PersistentVolumeFilesystem,
+						Labels:     map[string]string{"app": cfg.Cluster.Prefix, "role": "clone-expand"},
+					})
+					if err != nil {
+						log.Printf("[Loop %d/Count %d] FAIL create expanded clone pod %s: %v", loop, c, clonePodName, err)
+						chainErr = err
+						break
+					}
+					createdPods = append(createdPods, clonePodName)
+
+					if err := k8s.WaitPodReady(ctx, client, cfg.Cluster.Namespace, clonePodName, cfg.Cluster.WaitTimeout.Duration()); err != nil {
+						log.Printf("[Loop %d/Count %d] FAIL wait expanded clone pod %s ready: %v", loop, c, clonePodName, err)
+						chainErr = err
+						break
+					}
+
+					clonePodInfo := PodInfo{
+						Index:       level,
+						Name:        clonePodName,
+						StorageType: "rbd",
+						VolumeMode:  corev1.PersistentVolumeFilesystem,
+						Target:      "/mnt/data/fio.dat",
+						PVCName:     clonePVCName,
+					}
+
+					// 1. Verify parent's inherited data is intact
+					log.Printf("[Loop %d/Count %d/Depth %d] Verifying inherited data on expanded clone %s", loop, c, level, clonePodName)
+					verifyJob := verifyJobWithRandSeed(cfg, "Filesystem", currentParentSeed)
+					verifyJob.Name = fmt.Sprintf("clone-expand-inherited-verify-depth-%d", level)
+					verifyRes := executeFIOJob(ctx, client, clonePodInfo, verifyJob, cfg, collector)
+					if verifyRes.Status != "pass" {
+						log.Printf("[Loop %d/Count %d] FAIL verify inherited data on %s: %s", loop, c, clonePodName, verifyRes.Error)
+						chainErr = fmt.Errorf("verify inherited data on %s failed: %s", clonePodName, verifyRes.Error)
+						break
+					}
+
+					// 2. Write and verify new data in the expanded headroom
+					log.Printf("[Loop %d/Count %d/Depth %d] Writing and verifying new data in expanded volume %s", loop, c, level, clonePodName)
+					thisLevelSeed := fmt.Sprintf("%d", (loop*1000+c)*100+level)
+					writeJob := seedJobWithRandSeed(cfg, "Filesystem", thisLevelSeed)
+					writeJob.Name = fmt.Sprintf("clone-expand-write-depth-%d", level)
+					writeRes := executeFIOJob(ctx, client, clonePodInfo, writeJob, cfg, collector)
+					if writeRes.Status != "pass" {
+						log.Printf("[Loop %d/Count %d] FAIL write on expanded clone %s: %s", loop, c, clonePodName, writeRes.Error)
+						chainErr = fmt.Errorf("write on expanded clone %s failed: %s", clonePodName, writeRes.Error)
+						break
+					}
+
+					syncPodFilesystem(ctx, client, cfg.Cluster.Namespace, clonePodName)
+
+					currentParentPVC = clonePVCName
+					currentParentSize = expandedSize
+					currentParentSeed = thisLevelSeed
+				}
+
+				if !cfg.Cluster.NoCleanup {
+					for _, p := range createdPods {
+						_ = k8s.DeletePod(ctx, client, cfg.Cluster.Namespace, p)
+					}
+					for _, pvc := range createdPVCs {
+						_ = k8s.DeletePVC(ctx, client, cfg.Cluster.Namespace, pvc)
+					}
+				}
+
+				return chainErr
+			})
+		}
+
+		if err := eg.Wait(); err != nil {
+			errMu.Lock()
+			if firstErr == nil {
+				firstErr = err
+			}
+			errMu.Unlock()
+		}
+	}
+
+	log.Printf("═══ CLONE EXPAND LIFECYCLE TEST COMPLETE ═══")
+	return firstErr
+}
+
+func runCloneFlattenStressTest(ctx context.Context, cfg *config.Config, client *k8s.Client, collector *report.Collector) error {
+	depth := cfg.Cluster.Depth
+	if depth < 2 {
+		depth = 2
+	}
+	log.Printf("═══ CLONE FLATTEN STRESS TEST (HIGH): depth=%d, run-loop=%d, count=%d ═══", depth, cfg.Cluster.RunLoop, cfg.Cluster.Count)
+
+	storageClass := cfg.Cluster.RBD.StorageClass
+	if storageClass == "" {
+		storageClass = "ocs-storagecluster-ceph-rbd"
+	}
+
+	var firstErr error
+	var errMu sync.Mutex
+	for loop := 1; loop <= cfg.Cluster.RunLoop; loop++ {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+
+		log.Printf("─── [Loop %d/%d] Starting clone flatten & parent deletion stress (depth=%d) ───", loop, cfg.Cluster.RunLoop, depth)
+
+		var eg errgroup.Group
+		for c := 1; c <= cfg.Cluster.Count; c++ {
+			c := c
+			eg.Go(func() error {
+				parentPVCs := []string{}
+				parentPods := []string{}
+
+				// Build clone chain up to depth
+				currentParent := fmt.Sprintf("%s-flat-src-pvc-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				srcPodName := fmt.Sprintf("%s-flat-src-pod-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+
+				err := k8s.CreatePVC(ctx, client, k8s.PVCSpec{
+					Name:         currentParent,
+					Namespace:    cfg.Cluster.Namespace,
+					StorageClass: storageClass,
+					Size:         cfg.Cluster.PVCSize,
+					VolumeMode:   corev1.PersistentVolumeFilesystem,
+					AccessModes:  []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+					Labels:       map[string]string{"app": cfg.Cluster.Prefix, "role": "flatten-src"},
+				})
+				if err != nil {
+					return err
+				}
+				parentPVCs = append(parentPVCs, currentParent)
+
+				if err := k8s.WaitPVCBound(ctx, client, cfg.Cluster.Namespace, currentParent, cfg.Cluster.WaitTimeout.Duration()); err != nil {
+					return err
+				}
+
+				err = k8s.CreatePod(ctx, client, k8s.PodSpec{
+					Name:       srcPodName,
+					Namespace:  cfg.Cluster.Namespace,
+					Image:      cfg.Tools.FIO.Image,
+					PVCName:    currentParent,
+					VolumeMode: corev1.PersistentVolumeFilesystem,
+					Labels:     map[string]string{"app": cfg.Cluster.Prefix, "role": "flatten-src"},
+				})
+				if err != nil {
+					return err
+				}
+				parentPods = append(parentPods, srcPodName)
+
+				if err := k8s.WaitPodReady(ctx, client, cfg.Cluster.Namespace, srcPodName, cfg.Cluster.WaitTimeout.Duration()); err != nil {
+					return err
+				}
+
+				srcPodInfo := PodInfo{
+					Index:       loop*1000 + c,
+					Name:        srcPodName,
+					StorageType: "rbd",
+					VolumeMode:  corev1.PersistentVolumeFilesystem,
+					Target:      "/mnt/data/fio.dat",
+					PVCName:     currentParent,
+				}
+
+				initialSeed := fmt.Sprintf("%d", (loop*1000+c)*100)
+				seedRes := executeFIOJob(ctx, client, srcPodInfo, seedJobWithRandSeed(cfg, "Filesystem", initialSeed), cfg, collector)
+				if seedRes.Status != "pass" {
+					return fmt.Errorf("seed failed on source: %s", seedRes.Error)
+				}
+				syncPodFilesystem(ctx, client, cfg.Cluster.Namespace, srcPodName)
+
+				// Create intermediate clones
+				for d := 1; d < depth; d++ {
+					pvcName := fmt.Sprintf("%s-flat-clone-pvc-l%d-c%d-d%d", cfg.Cluster.Prefix, loop, c, d)
+					err = k8s.CreatePVC(ctx, client, k8s.PVCSpec{
+						Name:         pvcName,
+						Namespace:    cfg.Cluster.Namespace,
+						StorageClass: storageClass,
+						Size:         cfg.Cluster.PVCSize,
+						VolumeMode:   corev1.PersistentVolumeFilesystem,
+						AccessModes:  []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+						Labels:       map[string]string{"app": cfg.Cluster.Prefix, "role": "flatten-mid"},
+						DataSource: &corev1.TypedLocalObjectReference{
+							Kind: "PersistentVolumeClaim",
+							Name: currentParent,
+						},
+					})
+					if err != nil {
+						return err
+					}
+					parentPVCs = append(parentPVCs, pvcName)
+					if err := k8s.WaitPVCBoundProgress(ctx, client, cfg.Cluster.Namespace, pvcName, cfg.Cluster.CloneTimeout.Duration()); err != nil {
+						return err
+					}
+					currentParent = pvcName
+				}
+
+				// Create leaf clone (CloneN)
+				leafPVCName := fmt.Sprintf("%s-flat-leaf-pvc-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				leafPodName := fmt.Sprintf("%s-flat-leaf-pod-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+
+				err = k8s.CreatePVC(ctx, client, k8s.PVCSpec{
+					Name:         leafPVCName,
+					Namespace:    cfg.Cluster.Namespace,
+					StorageClass: storageClass,
+					Size:         cfg.Cluster.PVCSize,
+					VolumeMode:   corev1.PersistentVolumeFilesystem,
+					AccessModes:  []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+					Labels:       map[string]string{"app": cfg.Cluster.Prefix, "role": "flatten-leaf"},
+					DataSource: &corev1.TypedLocalObjectReference{
+						Kind: "PersistentVolumeClaim",
+						Name: currentParent,
+					},
+				})
+				if err != nil {
+					return err
+				}
+
+				if err := k8s.WaitPVCBoundProgress(ctx, client, cfg.Cluster.Namespace, leafPVCName, cfg.Cluster.CloneTimeout.Duration()); err != nil {
+					return err
+				}
+
+				err = k8s.CreatePod(ctx, client, k8s.PodSpec{
+					Name:       leafPodName,
+					Namespace:  cfg.Cluster.Namespace,
+					Image:      cfg.Tools.FIO.Image,
+					PVCName:    leafPVCName,
+					VolumeMode: corev1.PersistentVolumeFilesystem,
+					Labels:     map[string]string{"app": cfg.Cluster.Prefix, "role": "flatten-leaf"},
+				})
+				if err != nil {
+					return err
+				}
+
+				if err := k8s.WaitPodReady(ctx, client, cfg.Cluster.Namespace, leafPodName, cfg.Cluster.WaitTimeout.Duration()); err != nil {
+					return err
+				}
+
+				leafPodInfo := PodInfo{
+					Index:       loop*1000 + c,
+					Name:        leafPodName,
+					StorageType: "rbd",
+					VolumeMode:  corev1.PersistentVolumeFilesystem,
+					Target:      "/mnt/data/fio.dat",
+					PVCName:     leafPVCName,
+				}
+
+				// Asynchronously delete parent pods & parent PVCs while leaf pod performs verify & write I/O
+				log.Printf("[Loop %d/Count %d] Deleting %d parent volumes while leaf %s runs active I/O", loop, c, len(parentPVCs), leafPodName)
+				for _, p := range parentPods {
+					_ = k8s.DeletePod(ctx, client, cfg.Cluster.Namespace, p)
+				}
+				for _, pvc := range parentPVCs {
+					_ = k8s.DeletePVC(ctx, client, cfg.Cluster.Namespace, pvc)
+				}
+
+				// Verify leaf pod data integrity
+				verifyJob := verifyJobWithRandSeed(cfg, "Filesystem", initialSeed)
+				verifyJob.Name = "clone-flatten-verify"
+				verifyRes := executeFIOJob(ctx, client, leafPodInfo, verifyJob, cfg, collector)
+				if verifyRes.Status != "pass" {
+					log.Printf("[Loop %d/Count %d] FAIL leaf verify during parent deletion: %s", loop, c, verifyRes.Error)
+					return fmt.Errorf("leaf verify during parent deletion failed: %s", verifyRes.Error)
+				}
+
+				// Perform writes on leaf to ensure COW flattening operates cleanly
+				leafWriteSeed := fmt.Sprintf("%d", (loop*1000+c)*100+99)
+				writeJob := seedJobWithRandSeed(cfg, "Filesystem", leafWriteSeed)
+				writeJob.Name = "clone-flatten-write"
+				writeRes := executeFIOJob(ctx, client, leafPodInfo, writeJob, cfg, collector)
+				if writeRes.Status != "pass" {
+					log.Printf("[Loop %d/Count %d] FAIL leaf write during parent deletion: %s", loop, c, writeRes.Error)
+					return fmt.Errorf("leaf write during parent deletion failed: %s", writeRes.Error)
+				}
+
+				log.Printf("[Loop %d/Count %d] PASS leaf clone %s survived parent deletion & flattening", loop, c, leafPodName)
+
+				if !cfg.Cluster.NoCleanup {
+					_ = k8s.DeletePod(ctx, client, cfg.Cluster.Namespace, leafPodName)
+					_ = k8s.DeletePVC(ctx, client, cfg.Cluster.Namespace, leafPVCName)
+				}
+
+				return nil
+			})
+		}
+
+		if err := eg.Wait(); err != nil {
+			errMu.Lock()
+			if firstErr == nil {
+				firstErr = err
+			}
+			errMu.Unlock()
+		}
+	}
+
+	log.Printf("═══ CLONE FLATTEN STRESS TEST COMPLETE ═══")
+	return firstErr
+}
+
+func runSnapshotForkLifecycleTest(ctx context.Context, cfg *config.Config, client *k8s.Client, collector *report.Collector) error {
+	log.Printf("═══ SNAPSHOT FORK DIVERGENCE TEST (HIGH): run-loop=%d, count=%d ═══", cfg.Cluster.RunLoop, cfg.Cluster.Count)
+
+	storageClass := cfg.Cluster.RBD.StorageClass
+	if storageClass == "" {
+		storageClass = "ocs-storagecluster-ceph-rbd"
+	}
+
+	snapClass := cfg.Cluster.SnapshotClass
+	if snapClass == "" {
+		detected, err := k8s.DetectSnapshotClass(ctx, client, "rbd.csi.ceph.com")
+		if err == nil && detected != "" {
+			snapClass = detected
+		} else {
+			detected, _ = k8s.DetectSnapshotClass(ctx, client, "cephfs.csi.ceph.com")
+			if detected != "" {
+				snapClass = detected
+			} else {
+				detected, _ = k8s.DetectAnySnapshotClass(ctx, client)
+				if detected != "" {
+					snapClass = detected
+				}
+			}
+		}
+	}
+	if snapClass == "" {
+		err := fmt.Errorf("no VolumeSnapshotClass found for snapshot fork test")
+		return err
+	}
+
+	var firstErr error
+	var errMu sync.Mutex
+	for loop := 1; loop <= cfg.Cluster.RunLoop; loop++ {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+
+		log.Printf("─── [Loop %d/%d] Starting snapshot fork divergence test (count=%d) ───", loop, cfg.Cluster.RunLoop, cfg.Cluster.Count)
+
+		var eg errgroup.Group
+		for c := 1; c <= cfg.Cluster.Count; c++ {
+			c := c
+			eg.Go(func() error {
+				srcPVCName := fmt.Sprintf("%s-fork-src-pvc-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				srcPodName := fmt.Sprintf("%s-fork-src-pod-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				snapNameA := fmt.Sprintf("%s-fork-snap-a-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				snapNameB := fmt.Sprintf("%s-fork-snap-b-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				clonePVCNameA := fmt.Sprintf("%s-fork-clone-a-pvc-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				clonePodNameA := fmt.Sprintf("%s-fork-clone-a-pod-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				clonePVCNameB := fmt.Sprintf("%s-fork-clone-b-pvc-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				clonePodNameB := fmt.Sprintf("%s-fork-clone-b-pod-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+
+				createdPods := []string{}
+				createdPVCs := []string{}
+				createdSnapshots := []string{}
+
+				// 1. Create source PVC & Pod
+				err := k8s.CreatePVC(ctx, client, k8s.PVCSpec{
+					Name:         srcPVCName,
+					Namespace:    cfg.Cluster.Namespace,
+					StorageClass: storageClass,
+					Size:         cfg.Cluster.PVCSize,
+					VolumeMode:   corev1.PersistentVolumeFilesystem,
+					AccessModes:  []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+					Labels:       map[string]string{"app": cfg.Cluster.Prefix, "role": "fork-src"},
+				})
+				if err != nil {
+					return err
+				}
+				createdPVCs = append(createdPVCs, srcPVCName)
+
+				if err := k8s.WaitPVCBound(ctx, client, cfg.Cluster.Namespace, srcPVCName, cfg.Cluster.WaitTimeout.Duration()); err != nil {
+					return err
+				}
+
+				err = k8s.CreatePod(ctx, client, k8s.PodSpec{
+					Name:       srcPodName,
+					Namespace:  cfg.Cluster.Namespace,
+					Image:      cfg.Tools.FIO.Image,
+					PVCName:    srcPVCName,
+					VolumeMode: corev1.PersistentVolumeFilesystem,
+					Labels:     map[string]string{"app": cfg.Cluster.Prefix, "role": "fork-src"},
+				})
+				if err != nil {
+					return err
+				}
+				createdPods = append(createdPods, srcPodName)
+
+				if err := k8s.WaitPodReady(ctx, client, cfg.Cluster.Namespace, srcPodName, cfg.Cluster.WaitTimeout.Duration()); err != nil {
+					return err
+				}
+
+				srcPodInfo := PodInfo{
+					Index:       loop*1000 + c,
+					Name:        srcPodName,
+					StorageType: "rbd",
+					VolumeMode:  corev1.PersistentVolumeFilesystem,
+					Target:      "/mnt/data/fio.dat",
+					PVCName:     srcPVCName,
+				}
+
+				// Seed Dataset A
+				seedA := fmt.Sprintf("%d", (loop*1000+c)*100+1)
+				seedResA := executeFIOJob(ctx, client, srcPodInfo, seedJobWithRandSeed(cfg, "Filesystem", seedA), cfg, collector)
+				if seedResA.Status != "pass" {
+					return fmt.Errorf("seed A failed: %s", seedResA.Error)
+				}
+				syncPodFilesystem(ctx, client, cfg.Cluster.Namespace, srcPodName)
+
+				// Take Snapshot A
+				err = k8s.CreateSnapshot(ctx, client, cfg.Cluster.Namespace, snapNameA, srcPVCName, snapClass)
+				if err != nil {
+					return err
+				}
+				createdSnapshots = append(createdSnapshots, snapNameA)
+				if err := k8s.WaitSnapshotReady(ctx, client, cfg.Cluster.Namespace, snapNameA, cfg.Cluster.ProvisionTimeout("rbd")); err != nil {
+					return err
+				}
+
+				// Write Dataset B over source PVC
+				seedB := fmt.Sprintf("%d", (loop*1000+c)*100+2)
+				seedResB := executeFIOJob(ctx, client, srcPodInfo, seedJobWithRandSeed(cfg, "Filesystem", seedB), cfg, collector)
+				if seedResB.Status != "pass" {
+					return fmt.Errorf("seed B failed: %s", seedResB.Error)
+				}
+				syncPodFilesystem(ctx, client, cfg.Cluster.Namespace, srcPodName)
+
+				// Take Snapshot B
+				err = k8s.CreateSnapshot(ctx, client, cfg.Cluster.Namespace, snapNameB, srcPVCName, snapClass)
+				if err != nil {
+					return err
+				}
+				createdSnapshots = append(createdSnapshots, snapNameB)
+				if err := k8s.WaitSnapshotReady(ctx, client, cfg.Cluster.Namespace, snapNameB, cfg.Cluster.ProvisionTimeout("rbd")); err != nil {
+					return err
+				}
+
+				// Restore Clone A from Snapshot A
+				apiGroup := "snapshot.storage.k8s.io"
+				err = k8s.CreatePVC(ctx, client, k8s.PVCSpec{
+					Name:         clonePVCNameA,
+					Namespace:    cfg.Cluster.Namespace,
+					StorageClass: storageClass,
+					Size:         cfg.Cluster.PVCSize,
+					VolumeMode:   corev1.PersistentVolumeFilesystem,
+					AccessModes:  []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+					Labels:       map[string]string{"app": cfg.Cluster.Prefix, "role": "fork-clone-a"},
+					DataSource: &corev1.TypedLocalObjectReference{
+						APIGroup: &apiGroup,
+						Kind:     "VolumeSnapshot",
+						Name:     snapNameA,
+					},
+				})
+				if err != nil {
+					return err
+				}
+				createdPVCs = append(createdPVCs, clonePVCNameA)
+
+				// Restore Clone B from Snapshot B
+				err = k8s.CreatePVC(ctx, client, k8s.PVCSpec{
+					Name:         clonePVCNameB,
+					Namespace:    cfg.Cluster.Namespace,
+					StorageClass: storageClass,
+					Size:         cfg.Cluster.PVCSize,
+					VolumeMode:   corev1.PersistentVolumeFilesystem,
+					AccessModes:  []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+					Labels:       map[string]string{"app": cfg.Cluster.Prefix, "role": "fork-clone-b"},
+					DataSource: &corev1.TypedLocalObjectReference{
+						APIGroup: &apiGroup,
+						Kind:     "VolumeSnapshot",
+						Name:     snapNameB,
+					},
+				})
+				if err != nil {
+					return err
+				}
+				createdPVCs = append(createdPVCs, clonePVCNameB)
+
+				if err := k8s.WaitPVCBoundProgress(ctx, client, cfg.Cluster.Namespace, clonePVCNameA, cfg.Cluster.CloneTimeout.Duration()); err != nil {
+					return err
+				}
+				if err := k8s.WaitPVCBoundProgress(ctx, client, cfg.Cluster.Namespace, clonePVCNameB, cfg.Cluster.CloneTimeout.Duration()); err != nil {
+					return err
+				}
+
+				// Create Pod A & Pod B
+				err = k8s.CreatePod(ctx, client, k8s.PodSpec{
+					Name:       clonePodNameA,
+					Namespace:  cfg.Cluster.Namespace,
+					Image:      cfg.Tools.FIO.Image,
+					PVCName:    clonePVCNameA,
+					VolumeMode: corev1.PersistentVolumeFilesystem,
+					Labels:     map[string]string{"app": cfg.Cluster.Prefix, "role": "fork-clone-a"},
+				})
+				if err != nil {
+					return err
+				}
+				createdPods = append(createdPods, clonePodNameA)
+
+				err = k8s.CreatePod(ctx, client, k8s.PodSpec{
+					Name:       clonePodNameB,
+					Namespace:  cfg.Cluster.Namespace,
+					Image:      cfg.Tools.FIO.Image,
+					PVCName:    clonePVCNameB,
+					VolumeMode: corev1.PersistentVolumeFilesystem,
+					Labels:     map[string]string{"app": cfg.Cluster.Prefix, "role": "fork-clone-b"},
+				})
+				if err != nil {
+					return err
+				}
+				createdPods = append(createdPods, clonePodNameB)
+
+				if err := k8s.WaitPodReady(ctx, client, cfg.Cluster.Namespace, clonePodNameA, cfg.Cluster.WaitTimeout.Duration()); err != nil {
+					return err
+				}
+				if err := k8s.WaitPodReady(ctx, client, cfg.Cluster.Namespace, clonePodNameB, cfg.Cluster.WaitTimeout.Duration()); err != nil {
+					return err
+				}
+
+				podInfoA := PodInfo{Index: 1, Name: clonePodNameA, StorageType: "rbd", VolumeMode: corev1.PersistentVolumeFilesystem, Target: "/mnt/data/fio.dat", PVCName: clonePVCNameA}
+				podInfoB := PodInfo{Index: 2, Name: clonePodNameB, StorageType: "rbd", VolumeMode: corev1.PersistentVolumeFilesystem, Target: "/mnt/data/fio.dat", PVCName: clonePVCNameB}
+
+				// Verify Fork Isolation: Clone A must strictly have Dataset A, Clone B must strictly have Dataset B
+				verifyA := verifyJobWithRandSeed(cfg, "Filesystem", seedA)
+				verifyA.Name = "fork-verify-branch-a"
+				resA := executeFIOJob(ctx, client, podInfoA, verifyA, cfg, collector)
+				if resA.Status != "pass" {
+					return fmt.Errorf("clone A isolation verify failed: %s", resA.Error)
+				}
+
+				verifyB := verifyJobWithRandSeed(cfg, "Filesystem", seedB)
+				verifyB.Name = "fork-verify-branch-b"
+				resB := executeFIOJob(ctx, client, podInfoB, verifyB, cfg, collector)
+				if resB.Status != "pass" {
+					return fmt.Errorf("clone B isolation verify failed: %s", resB.Error)
+				}
+
+				log.Printf("[Loop %d/Count %d] PASS snapshot fork divergence isolation verified (Branch A != Branch B)", loop, c)
+
+				if !cfg.Cluster.NoCleanup {
+					for _, p := range createdPods {
+						_ = k8s.DeletePod(ctx, client, cfg.Cluster.Namespace, p)
+					}
+					for _, pvc := range createdPVCs {
+						_ = k8s.DeletePVC(ctx, client, cfg.Cluster.Namespace, pvc)
+					}
+					for _, snap := range createdSnapshots {
+						_ = k8s.DeleteSnapshot(ctx, client, cfg.Cluster.Namespace, snap)
+					}
+				}
+
+				return nil
+			})
+		}
+
+		if err := eg.Wait(); err != nil {
+			errMu.Lock()
+			if firstErr == nil {
+				firstErr = err
+			}
+			errMu.Unlock()
+		}
+	}
+
+	log.Printf("═══ SNAPSHOT FORK DIVERGENCE TEST COMPLETE ═══")
+	return firstErr
+}
+
+func runBlockLifecycleTest(ctx context.Context, cfg *config.Config, client *k8s.Client, collector *report.Collector) error {
+	log.Printf("═══ RAW BLOCK VOLUME LIFECYCLE TEST (MEDIUM): depth=%d, run-loop=%d, count=%d ═══", cfg.Cluster.Depth, cfg.Cluster.RunLoop, cfg.Cluster.Count)
+
+	storageClass := cfg.Cluster.RBD.StorageClass
+	if storageClass == "" {
+		storageClass = "ocs-storagecluster-ceph-rbd"
+	}
+
+	snapClass := cfg.Cluster.SnapshotClass
+	if snapClass == "" {
+		detected, err := k8s.DetectSnapshotClass(ctx, client, "rbd.csi.ceph.com")
+		if err == nil && detected != "" {
+			snapClass = detected
+		} else {
+			detected, _ = k8s.DetectAnySnapshotClass(ctx, client)
+			if detected != "" {
+				snapClass = detected
+			}
+		}
+	}
+
+	var firstErr error
+	var errMu sync.Mutex
+	for loop := 1; loop <= cfg.Cluster.RunLoop; loop++ {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+
+		log.Printf("─── [Loop %d/%d] Starting Block volume lifecycle test (depth=%d) ───", loop, cfg.Cluster.RunLoop, cfg.Cluster.Depth)
+
+		var eg errgroup.Group
+		for c := 1; c <= cfg.Cluster.Count; c++ {
+			c := c
+			eg.Go(func() error {
+				srcPVCName := fmt.Sprintf("%s-block-src-pvc-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				srcPodName := fmt.Sprintf("%s-block-src-pod-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+
+				createdPods := []string{}
+				createdPVCs := []string{}
+
+				// 1. Create source Block PVC
+				err := k8s.CreatePVC(ctx, client, k8s.PVCSpec{
+					Name:         srcPVCName,
+					Namespace:    cfg.Cluster.Namespace,
+					StorageClass: storageClass,
+					Size:         cfg.Cluster.PVCSize,
+					VolumeMode:   corev1.PersistentVolumeBlock,
+					AccessModes:  []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+					Labels:       map[string]string{"app": cfg.Cluster.Prefix, "role": "block-src", "loop": fmt.Sprintf("%d", loop), "count": fmt.Sprintf("%d", c)},
+				})
+				if err != nil {
+					return err
+				}
+				createdPVCs = append(createdPVCs, srcPVCName)
+
+				if err := k8s.WaitPVCBound(ctx, client, cfg.Cluster.Namespace, srcPVCName, cfg.Cluster.WaitTimeout.Duration()); err != nil {
+					return err
+				}
+
+				// Create source Block pod
+				err = k8s.CreatePod(ctx, client, k8s.PodSpec{
+					Name:       srcPodName,
+					Namespace:  cfg.Cluster.Namespace,
+					Image:      cfg.Tools.FIO.Image,
+					PVCName:    srcPVCName,
+					VolumeMode: corev1.PersistentVolumeBlock,
+					Labels:     map[string]string{"app": cfg.Cluster.Prefix, "role": "block-src"},
+					Privileged: true,
+				})
+				if err != nil {
+					return err
+				}
+				createdPods = append(createdPods, srcPodName)
+
+				if err := k8s.WaitPodReady(ctx, client, cfg.Cluster.Namespace, srcPodName, cfg.Cluster.WaitTimeout.Duration()); err != nil {
+					return err
+				}
+
+				srcPodInfo := PodInfo{
+					Index:       loop*1000 + c,
+					Name:        srcPodName,
+					StorageType: "rbd",
+					VolumeMode:  corev1.PersistentVolumeBlock,
+					Target:      "/dev/rbdblock",
+					PVCName:     srcPVCName,
+				}
+
+				initialSeed := fmt.Sprintf("%d", (loop*1000+c)*100)
+				seedRes := executeFIOJob(ctx, client, srcPodInfo, seedJobWithRandSeed(cfg, "Block", initialSeed), cfg, collector)
+				if seedRes.Status != "pass" {
+					return fmt.Errorf("block seed failed on %s: %s", srcPodName, seedRes.Error)
+				}
+
+				// Immediate source verification
+				srcVerifyRes := executeFIOJob(ctx, client, srcPodInfo, verifyJobWithRandSeed(cfg, "Block", initialSeed), cfg, collector)
+				if srcVerifyRes.Status != "pass" {
+					return fmt.Errorf("block source verify failed on %s: %s", srcPodName, srcVerifyRes.Error)
+				}
+
+				currentParentPVC := srcPVCName
+				currentParentSeed := initialSeed
+
+				var chainErr error
+				for level := 1; level <= cfg.Cluster.Depth; level++ {
+					clonePVCName := fmt.Sprintf("%s-block-clone-pvc-l%d-c%d-d%d", cfg.Cluster.Prefix, loop, c, level)
+					clonePodName := fmt.Sprintf("%s-block-clone-pod-l%d-c%d-d%d", cfg.Cluster.Prefix, loop, c, level)
+
+					log.Printf("[Loop %d/Count %d/Depth %d] Creating Block clone %s from %s", loop, c, level, clonePVCName, currentParentPVC)
+
+					err = k8s.CreatePVC(ctx, client, k8s.PVCSpec{
+						Name:         clonePVCName,
+						Namespace:    cfg.Cluster.Namespace,
+						StorageClass: storageClass,
+						Size:         cfg.Cluster.PVCSize,
+						VolumeMode:   corev1.PersistentVolumeBlock,
+						AccessModes:  []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+						Labels:       map[string]string{"app": cfg.Cluster.Prefix, "role": "block-clone", "loop": fmt.Sprintf("%d", loop), "depth": fmt.Sprintf("%d", level)},
+						DataSource: &corev1.TypedLocalObjectReference{
+							Kind: "PersistentVolumeClaim",
+							Name: currentParentPVC,
+						},
+					})
+					if err != nil {
+						chainErr = err
+						break
+					}
+					createdPVCs = append(createdPVCs, clonePVCName)
+
+					if err := k8s.WaitPVCBoundProgress(ctx, client, cfg.Cluster.Namespace, clonePVCName, cfg.Cluster.CloneTimeout.Duration()); err != nil {
+						chainErr = err
+						break
+					}
+
+					err = k8s.CreatePod(ctx, client, k8s.PodSpec{
+						Name:       clonePodName,
+						Namespace:  cfg.Cluster.Namespace,
+						Image:      cfg.Tools.FIO.Image,
+						PVCName:    clonePVCName,
+						VolumeMode: corev1.PersistentVolumeBlock,
+						Labels:     map[string]string{"app": cfg.Cluster.Prefix, "role": "block-clone"},
+						Privileged: true,
+					})
+					if err != nil {
+						chainErr = err
+						break
+					}
+					createdPods = append(createdPods, clonePodName)
+
+					if err := k8s.WaitPodReady(ctx, client, cfg.Cluster.Namespace, clonePodName, cfg.Cluster.WaitTimeout.Duration()); err != nil {
+						chainErr = err
+						break
+					}
+
+					clonePodInfo := PodInfo{
+						Index:       level,
+						Name:        clonePodName,
+						StorageType: "rbd",
+						VolumeMode:  corev1.PersistentVolumeBlock,
+						Target:      "/dev/rbdblock",
+						PVCName:     clonePVCName,
+					}
+
+					// Verify inherited block integrity on raw block device
+					verifyJob := verifyJobWithRandSeed(cfg, "Block", currentParentSeed)
+					verifyJob.Name = fmt.Sprintf("block-verify-depth-%d", level)
+					verifyRes := executeFIOJob(ctx, client, clonePodInfo, verifyJob, cfg, collector)
+					if verifyRes.Status != "pass" {
+						chainErr = fmt.Errorf("block verify on %s failed: %s", clonePodName, verifyRes.Error)
+						break
+					}
+
+					// Write new block data for next depth level
+					thisLevelSeed := fmt.Sprintf("%d", (loop*1000+c)*100+level)
+					writeJob := seedJobWithRandSeed(cfg, "Block", thisLevelSeed)
+					writeJob.Name = fmt.Sprintf("block-write-depth-%d", level)
+					writeRes := executeFIOJob(ctx, client, clonePodInfo, writeJob, cfg, collector)
+					if writeRes.Status != "pass" {
+						chainErr = fmt.Errorf("block write on %s failed: %s", clonePodName, writeRes.Error)
+						break
+					}
+
+					currentParentPVC = clonePVCName
+					currentParentSeed = thisLevelSeed
+				}
+
+				if !cfg.Cluster.NoCleanup {
+					for _, p := range createdPods {
+						_ = k8s.DeletePod(ctx, client, cfg.Cluster.Namespace, p)
+					}
+					for _, pvc := range createdPVCs {
+						_ = k8s.DeletePVC(ctx, client, cfg.Cluster.Namespace, pvc)
+					}
+				}
+
+				return chainErr
+			})
+		}
+
+		if err := eg.Wait(); err != nil {
+			errMu.Lock()
+			if firstErr == nil {
+				firstErr = err
+			}
+			errMu.Unlock()
+		}
+	}
+
+	log.Printf("═══ RAW BLOCK VOLUME LIFECYCLE TEST COMPLETE ═══")
+	return firstErr
+}
+
+func runSnapshotBurstStormTest(ctx context.Context, cfg *config.Config, client *k8s.Client, collector *report.Collector) error {
+	burstCount := 10
+	log.Printf("═══ SNAPSHOT BURST & RATE-LIMITING STORM TEST (MEDIUM): burst=%d, run-loop=%d, count=%d ═══", burstCount, cfg.Cluster.RunLoop, cfg.Cluster.Count)
+
+	storageClass := cfg.Cluster.RBD.StorageClass
+	if storageClass == "" {
+		storageClass = "ocs-storagecluster-ceph-rbd"
+	}
+
+	snapClass := cfg.Cluster.SnapshotClass
+	if snapClass == "" {
+		detected, err := k8s.DetectSnapshotClass(ctx, client, "rbd.csi.ceph.com")
+		if err == nil && detected != "" {
+			snapClass = detected
+		} else {
+			detected, _ = k8s.DetectAnySnapshotClass(ctx, client)
+			if detected != "" {
+				snapClass = detected
+			}
+		}
+	}
+
+	var firstErr error
+	var errMu sync.Mutex
+	for loop := 1; loop <= cfg.Cluster.RunLoop; loop++ {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+
+		log.Printf("─── [Loop %d/%d] Starting snapshot burst storm (burst=%d) ───", loop, cfg.Cluster.RunLoop, burstCount)
+
+		var eg errgroup.Group
+		for c := 1; c <= cfg.Cluster.Count; c++ {
+			c := c
+			eg.Go(func() error {
+				srcPVCName := fmt.Sprintf("%s-burst-src-pvc-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				srcPodName := fmt.Sprintf("%s-burst-src-pod-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+
+				createdPods := []string{}
+				createdPVCs := []string{}
+				createdSnapshots := []string{}
+
+				err := k8s.CreatePVC(ctx, client, k8s.PVCSpec{
+					Name:         srcPVCName,
+					Namespace:    cfg.Cluster.Namespace,
+					StorageClass: storageClass,
+					Size:         cfg.Cluster.PVCSize,
+					VolumeMode:   corev1.PersistentVolumeFilesystem,
+					AccessModes:  []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+					Labels:       map[string]string{"app": cfg.Cluster.Prefix, "role": "burst-src"},
+				})
+				if err != nil {
+					return err
+				}
+				createdPVCs = append(createdPVCs, srcPVCName)
+
+				if err := k8s.WaitPVCBound(ctx, client, cfg.Cluster.Namespace, srcPVCName, cfg.Cluster.WaitTimeout.Duration()); err != nil {
+					return err
+				}
+
+				err = k8s.CreatePod(ctx, client, k8s.PodSpec{
+					Name:       srcPodName,
+					Namespace:  cfg.Cluster.Namespace,
+					Image:      cfg.Tools.FIO.Image,
+					PVCName:    srcPVCName,
+					VolumeMode: corev1.PersistentVolumeFilesystem,
+					Labels:     map[string]string{"app": cfg.Cluster.Prefix, "role": "burst-src"},
+				})
+				if err != nil {
+					return err
+				}
+				createdPods = append(createdPods, srcPodName)
+
+				if err := k8s.WaitPodReady(ctx, client, cfg.Cluster.Namespace, srcPodName, cfg.Cluster.WaitTimeout.Duration()); err != nil {
+					return err
+				}
+
+				srcPodInfo := PodInfo{
+					Index:       loop*1000 + c,
+					Name:        srcPodName,
+					StorageType: "rbd",
+					VolumeMode:  corev1.PersistentVolumeFilesystem,
+					Target:      "/mnt/data/fio.dat",
+					PVCName:     srcPVCName,
+				}
+
+				initialSeed := fmt.Sprintf("%d", (loop*1000+c)*100)
+				seedRes := executeFIOJob(ctx, client, srcPodInfo, seedJobWithRandSeed(cfg, "Filesystem", initialSeed), cfg, collector)
+				if seedRes.Status != "pass" {
+					return fmt.Errorf("seed failed on burst source: %s", seedRes.Error)
+				}
+				syncPodFilesystem(ctx, client, cfg.Cluster.Namespace, srcPodName)
+
+				// Concurrently trigger rapid burst of N snapshots
+				log.Printf("[Loop %d/Count %d] Firing burst of %d simultaneous snapshots on %s", loop, c, burstCount, srcPVCName)
+				var burstEg errgroup.Group
+				var snapMu sync.Mutex
+				for b := 1; b <= burstCount; b++ {
+					b := b
+					snapName := fmt.Sprintf("%s-burst-snap-l%d-c%d-b%d", cfg.Cluster.Prefix, loop, c, b)
+					burstEg.Go(func() error {
+						err := k8s.CreateSnapshot(ctx, client, cfg.Cluster.Namespace, snapName, srcPVCName, snapClass)
+						if err == nil {
+							snapMu.Lock()
+							createdSnapshots = append(createdSnapshots, snapName)
+							snapMu.Unlock()
+						}
+						return err
+					})
+				}
+				if err := burstEg.Wait(); err != nil {
+					return fmt.Errorf("burst snapshot creation failed: %w", err)
+				}
+
+				// Wait for all burst snapshots to reach ReadyToUse
+				var waitEg errgroup.Group
+				for _, s := range createdSnapshots {
+					s := s
+					waitEg.Go(func() error {
+						return k8s.WaitSnapshotReady(ctx, client, cfg.Cluster.Namespace, s, cfg.Cluster.ProvisionTimeout("rbd"))
+					})
+				}
+				if err := waitEg.Wait(); err != nil {
+					return fmt.Errorf("burst snapshots failed to reach ReadyToUse: %w", err)
+				}
+
+				log.Printf("[Loop %d/Count %d] PASS all %d burst snapshots reached ReadyToUse", loop, c, len(createdSnapshots))
+
+				// Sample verify: restore the last snapshot from burst and verify data integrity
+				if len(createdSnapshots) > 0 {
+					sampleSnap := createdSnapshots[len(createdSnapshots)-1]
+					samplePVC := fmt.Sprintf("%s-burst-verify-pvc-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+					samplePod := fmt.Sprintf("%s-burst-verify-pod-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+					apiGroup := "snapshot.storage.k8s.io"
+
+					err = k8s.CreatePVC(ctx, client, k8s.PVCSpec{
+						Name:         samplePVC,
+						Namespace:    cfg.Cluster.Namespace,
+						StorageClass: storageClass,
+						Size:         cfg.Cluster.PVCSize,
+						VolumeMode:   corev1.PersistentVolumeFilesystem,
+						AccessModes:  []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+						Labels:       map[string]string{"app": cfg.Cluster.Prefix, "role": "burst-verify"},
+						DataSource: &corev1.TypedLocalObjectReference{
+							APIGroup: &apiGroup,
+							Kind:     "VolumeSnapshot",
+							Name:     sampleSnap,
+						},
+					})
+					if err == nil {
+						createdPVCs = append(createdPVCs, samplePVC)
+						if err := k8s.WaitPVCBoundProgress(ctx, client, cfg.Cluster.Namespace, samplePVC, cfg.Cluster.CloneTimeout.Duration()); err == nil {
+							err = k8s.CreatePod(ctx, client, k8s.PodSpec{
+								Name:       samplePod,
+								Namespace:  cfg.Cluster.Namespace,
+								Image:      cfg.Tools.FIO.Image,
+								PVCName:    samplePVC,
+								VolumeMode: corev1.PersistentVolumeFilesystem,
+								Labels:     map[string]string{"app": cfg.Cluster.Prefix, "role": "burst-verify"},
+							})
+							if err == nil {
+								createdPods = append(createdPods, samplePod)
+								if err := k8s.WaitPodReady(ctx, client, cfg.Cluster.Namespace, samplePod, cfg.Cluster.WaitTimeout.Duration()); err == nil {
+									samplePodInfo := PodInfo{Index: 1, Name: samplePod, StorageType: "rbd", VolumeMode: corev1.PersistentVolumeFilesystem, Target: "/mnt/data/fio.dat", PVCName: samplePVC}
+									verifyJob := verifyJobWithRandSeed(cfg, "Filesystem", initialSeed)
+									verifyJob.Name = "burst-sample-verify"
+									verifyRes := executeFIOJob(ctx, client, samplePodInfo, verifyJob, cfg, collector)
+									if verifyRes.Status != "pass" {
+										return fmt.Errorf("burst sample verify failed: %s", verifyRes.Error)
+									}
+								}
+							}
+						}
+					}
+				}
+
+				if !cfg.Cluster.NoCleanup {
+					for _, p := range createdPods {
+						_ = k8s.DeletePod(ctx, client, cfg.Cluster.Namespace, p)
+					}
+					for _, pvc := range createdPVCs {
+						_ = k8s.DeletePVC(ctx, client, cfg.Cluster.Namespace, pvc)
+					}
+					for _, snap := range createdSnapshots {
+						_ = k8s.DeleteSnapshot(ctx, client, cfg.Cluster.Namespace, snap)
+					}
+				}
+
+				return nil
+			})
+		}
+
+		if err := eg.Wait(); err != nil {
+			errMu.Lock()
+			if firstErr == nil {
+				firstErr = err
+			}
+			errMu.Unlock()
+		}
+	}
+
+	log.Printf("═══ SNAPSHOT BURST & RATE-LIMITING STORM TEST COMPLETE ═══")
+	return firstErr
+}
+
+func runCephFSRWXLifecycleTest(ctx context.Context, cfg *config.Config, client *k8s.Client, collector *report.Collector) error {
+	log.Printf("═══ CEPHFS RWX MULTI-POD SNAPSHOT & CLONE TEST (MEDIUM): run-loop=%d, count=%d ═══", cfg.Cluster.RunLoop, cfg.Cluster.Count)
+
+	storageClass := cfg.Cluster.CephFS.StorageClass
+	if storageClass == "" {
+		storageClass = "ocs-storagecluster-cephfs"
+	}
+
+	snapClass := cfg.Cluster.SnapshotClass
+	if snapClass == "" {
+		detected, err := k8s.DetectSnapshotClass(ctx, client, "cephfs.csi.ceph.com")
+		if err == nil && detected != "" {
+			snapClass = detected
+		} else {
+			detected, _ = k8s.DetectAnySnapshotClass(ctx, client)
+			if detected != "" {
+				snapClass = detected
+			}
+		}
+	}
+
+	var firstErr error
+	var errMu sync.Mutex
+	for loop := 1; loop <= cfg.Cluster.RunLoop; loop++ {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+
+		log.Printf("─── [Loop %d/%d] Starting CephFS RWX multi-pod lifecycle test ───", loop, cfg.Cluster.RunLoop)
+
+		var eg errgroup.Group
+		for c := 1; c <= cfg.Cluster.Count; c++ {
+			c := c
+			eg.Go(func() error {
+				rwxPVCName := fmt.Sprintf("%s-rwx-src-pvc-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				podName1 := fmt.Sprintf("%s-rwx-pod1-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				podName2 := fmt.Sprintf("%s-rwx-pod2-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				snapName := fmt.Sprintf("%s-rwx-snap-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				restoredRWXPVC := fmt.Sprintf("%s-rwx-clone-pvc-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				verifyPod1 := fmt.Sprintf("%s-rwx-vpod1-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				verifyPod2 := fmt.Sprintf("%s-rwx-vpod2-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+
+				createdPods := []string{}
+				createdPVCs := []string{}
+				createdSnapshots := []string{}
+
+				// 1. Create shared CephFS RWX PVC
+				err := k8s.CreatePVC(ctx, client, k8s.PVCSpec{
+					Name:         rwxPVCName,
+					Namespace:    cfg.Cluster.Namespace,
+					StorageClass: storageClass,
+					Size:         cfg.Cluster.PVCSize,
+					VolumeMode:   corev1.PersistentVolumeFilesystem,
+					AccessModes:  []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany},
+					Labels:       map[string]string{"app": cfg.Cluster.Prefix, "role": "cephfs-rwx"},
+				})
+				if err != nil {
+					return err
+				}
+				createdPVCs = append(createdPVCs, rwxPVCName)
+
+				if err := k8s.WaitPVCBound(ctx, client, cfg.Cluster.Namespace, rwxPVCName, cfg.Cluster.WaitTimeout.Duration()); err != nil {
+					return err
+				}
+
+				// Create 2 concurrent pods mounting the same RWX PVC
+				err = k8s.CreatePod(ctx, client, k8s.PodSpec{Name: podName1, Namespace: cfg.Cluster.Namespace, Image: cfg.Tools.FIO.Image, PVCName: rwxPVCName, VolumeMode: corev1.PersistentVolumeFilesystem, Labels: map[string]string{"app": cfg.Cluster.Prefix, "role": "cephfs-rwx-1"}})
+				if err != nil {
+					return err
+				}
+				createdPods = append(createdPods, podName1)
+
+				err = k8s.CreatePod(ctx, client, k8s.PodSpec{Name: podName2, Namespace: cfg.Cluster.Namespace, Image: cfg.Tools.FIO.Image, PVCName: rwxPVCName, VolumeMode: corev1.PersistentVolumeFilesystem, Labels: map[string]string{"app": cfg.Cluster.Prefix, "role": "cephfs-rwx-2"}})
+				if err != nil {
+					return err
+				}
+				createdPods = append(createdPods, podName2)
+
+				if err := k8s.WaitPodReady(ctx, client, cfg.Cluster.Namespace, podName1, cfg.Cluster.WaitTimeout.Duration()); err != nil {
+					return err
+				}
+				if err := k8s.WaitPodReady(ctx, client, cfg.Cluster.Namespace, podName2, cfg.Cluster.WaitTimeout.Duration()); err != nil {
+					return err
+				}
+
+				podInfo1 := PodInfo{Index: 1, Name: podName1, StorageType: "cephfs", VolumeMode: corev1.PersistentVolumeFilesystem, Target: "/mnt/data/pod1.dat", PVCName: rwxPVCName}
+				podInfo2 := PodInfo{Index: 2, Name: podName2, StorageType: "cephfs", VolumeMode: corev1.PersistentVolumeFilesystem, Target: "/mnt/data/pod2.dat", PVCName: rwxPVCName}
+
+				// Pod 1 & Pod 2 write separate files simultaneously
+				seed1 := fmt.Sprintf("%d", (loop*1000+c)*100+1)
+				seed2 := fmt.Sprintf("%d", (loop*1000+c)*100+2)
+
+				res1 := executeFIOJob(ctx, client, podInfo1, seedJobWithRandSeed(cfg, "Filesystem", seed1), cfg, collector)
+				res2 := executeFIOJob(ctx, client, podInfo2, seedJobWithRandSeed(cfg, "Filesystem", seed2), cfg, collector)
+				if res1.Status != "pass" || res2.Status != "pass" {
+					return fmt.Errorf("RWX seeding failed: pod1=%s, pod2=%s", res1.Error, res2.Error)
+				}
+
+				syncPodFilesystem(ctx, client, cfg.Cluster.Namespace, podName1)
+				syncPodFilesystem(ctx, client, cfg.Cluster.Namespace, podName2)
+
+				// Take CephFS Snapshot
+				err = k8s.CreateSnapshot(ctx, client, cfg.Cluster.Namespace, snapName, rwxPVCName, snapClass)
+				if err != nil {
+					return err
+				}
+				createdSnapshots = append(createdSnapshots, snapName)
+
+				if err := k8s.WaitSnapshotReady(ctx, client, cfg.Cluster.Namespace, snapName, cfg.Cluster.ProvisionTimeout("cephfs")); err != nil {
+					return err
+				}
+
+				// Restore to new CephFS RWX PVC
+				apiGroup := "snapshot.storage.k8s.io"
+				err = k8s.CreatePVC(ctx, client, k8s.PVCSpec{
+					Name:         restoredRWXPVC,
+					Namespace:    cfg.Cluster.Namespace,
+					StorageClass: storageClass,
+					Size:         cfg.Cluster.PVCSize,
+					VolumeMode:   corev1.PersistentVolumeFilesystem,
+					AccessModes:  []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany},
+					Labels:       map[string]string{"app": cfg.Cluster.Prefix, "role": "cephfs-rwx-clone"},
+					DataSource: &corev1.TypedLocalObjectReference{
+						APIGroup: &apiGroup,
+						Kind:     "VolumeSnapshot",
+						Name:     snapName,
+					},
+				})
+				if err != nil {
+					return err
+				}
+				createdPVCs = append(createdPVCs, restoredRWXPVC)
+
+				if err := k8s.WaitPVCBoundProgress(ctx, client, cfg.Cluster.Namespace, restoredRWXPVC, cfg.Cluster.CloneTimeout.Duration()); err != nil {
+					return err
+				}
+
+				// Mount restored RWX PVC across 2 verifier pods
+				err = k8s.CreatePod(ctx, client, k8s.PodSpec{Name: verifyPod1, Namespace: cfg.Cluster.Namespace, Image: cfg.Tools.FIO.Image, PVCName: restoredRWXPVC, VolumeMode: corev1.PersistentVolumeFilesystem, Labels: map[string]string{"app": cfg.Cluster.Prefix, "role": "cephfs-rwx-v1"}})
+				if err != nil {
+					return err
+				}
+				createdPods = append(createdPods, verifyPod1)
+
+				err = k8s.CreatePod(ctx, client, k8s.PodSpec{Name: verifyPod2, Namespace: cfg.Cluster.Namespace, Image: cfg.Tools.FIO.Image, PVCName: restoredRWXPVC, VolumeMode: corev1.PersistentVolumeFilesystem, Labels: map[string]string{"app": cfg.Cluster.Prefix, "role": "cephfs-rwx-v2"}})
+				if err != nil {
+					return err
+				}
+				createdPods = append(createdPods, verifyPod2)
+
+				if err := k8s.WaitPodReady(ctx, client, cfg.Cluster.Namespace, verifyPod1, cfg.Cluster.WaitTimeout.Duration()); err != nil {
+					return err
+				}
+				if err := k8s.WaitPodReady(ctx, client, cfg.Cluster.Namespace, verifyPod2, cfg.Cluster.WaitTimeout.Duration()); err != nil {
+					return err
+				}
+
+				vPodInfo1 := PodInfo{Index: 1, Name: verifyPod1, StorageType: "cephfs", VolumeMode: corev1.PersistentVolumeFilesystem, Target: "/mnt/data/pod1.dat", PVCName: restoredRWXPVC}
+				vPodInfo2 := PodInfo{Index: 2, Name: verifyPod2, StorageType: "cephfs", VolumeMode: corev1.PersistentVolumeFilesystem, Target: "/mnt/data/pod2.dat", PVCName: restoredRWXPVC}
+
+				// Cross verify files across nodes
+				vres1 := executeFIOJob(ctx, client, vPodInfo1, verifyJobWithRandSeed(cfg, "Filesystem", seed1), cfg, collector)
+				vres2 := executeFIOJob(ctx, client, vPodInfo2, verifyJobWithRandSeed(cfg, "Filesystem", seed2), cfg, collector)
+				if vres1.Status != "pass" || vres2.Status != "pass" {
+					return fmt.Errorf("RWX cross-verification failed: vpod1=%s, vpod2=%s", vres1.Error, vres2.Error)
+				}
+
+				log.Printf("[Loop %d/Count %d] PASS CephFS RWX multi-pod snapshot and clone verified across pods", loop, c)
+
+				if !cfg.Cluster.NoCleanup {
+					for _, p := range createdPods {
+						_ = k8s.DeletePod(ctx, client, cfg.Cluster.Namespace, p)
+					}
+					for _, pvc := range createdPVCs {
+						_ = k8s.DeletePVC(ctx, client, cfg.Cluster.Namespace, pvc)
+					}
+					for _, snap := range createdSnapshots {
+						_ = k8s.DeleteSnapshot(ctx, client, cfg.Cluster.Namespace, snap)
+					}
+				}
+
+				return nil
+			})
+		}
+
+		if err := eg.Wait(); err != nil {
+			errMu.Lock()
+			if firstErr == nil {
+				firstErr = err
+			}
+			errMu.Unlock()
+		}
+	}
+
+	log.Printf("═══ CEPHFS RWX MULTI-POD SNAPSHOT & CLONE TEST COMPLETE ═══")
+	return firstErr
+}
+
 func seedJobWithRandSeed(cfg *config.Config, volumeMode, randseed string) fio.Job {
 	size := fio.IntegrityExtent(cfg, volumeMode)
 	args := []string{
@@ -803,6 +2427,165 @@ func DryRunTest(cfg *config.Config, testType string) error {
 				}
 			}
 		}
+
+	case "snapshot-inflight-io":
+		for loop := 1; loop <= cfg.Cluster.RunLoop; loop++ {
+			for c := 1; c <= cfg.Cluster.Count; c++ {
+				srcPVC := fmt.Sprintf("%s-inflight-src-pvc-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				srcPod := fmt.Sprintf("%s-inflight-src-pod-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				snapName := fmt.Sprintf("%s-inflight-snap-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				restorePVC := fmt.Sprintf("%s-inflight-restore-pvc-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				restorePod := fmt.Sprintf("%s-inflight-restore-pod-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+
+				emitPVCYAML(srcPVC, cfg.Cluster.Namespace, storageClass, cfg.Cluster.PVCSize, "Filesystem", "ReadWriteOnce", cfg.Cluster.Prefix)
+				emitPodYAML(srcPod, srcPVC, cfg.Cluster.Namespace, cfg.Tools.FIO.Image, "Filesystem", cfg.Cluster.Prefix)
+				emitVolumeSnapshotYAML(snapName, cfg.Cluster.Namespace, srcPVC, cfg.Cluster.SnapshotClass)
+				emitRestorePVCYAML(restorePVC, cfg.Cluster.Namespace, storageClass, cfg.Cluster.PVCSize, snapName, cfg.Cluster.Prefix)
+				emitPodYAML(restorePod, restorePVC, cfg.Cluster.Namespace, cfg.Tools.FIO.Image, "Filesystem", cfg.Cluster.Prefix)
+			}
+		}
+
+	case "clone-expand-lifecycle":
+		expandFactor := cfg.Cluster.ExpandFactor
+		if expandFactor < 2 {
+			expandFactor = 2
+		}
+		for loop := 1; loop <= cfg.Cluster.RunLoop; loop++ {
+			for c := 1; c <= cfg.Cluster.Count; c++ {
+				srcPVC := fmt.Sprintf("%s-expand-src-pvc-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				srcPod := fmt.Sprintf("%s-expand-src-pod-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				emitPVCYAML(srcPVC, cfg.Cluster.Namespace, storageClass, cfg.Cluster.PVCSize, "Filesystem", "ReadWriteOnce", cfg.Cluster.Prefix)
+				emitPodYAML(srcPod, srcPVC, cfg.Cluster.Namespace, cfg.Tools.FIO.Image, "Filesystem", cfg.Cluster.Prefix)
+
+				currentPVC := srcPVC
+				currentSize := cfg.Cluster.PVCSize
+				for level := 1; level <= cfg.Cluster.Depth; level++ {
+					expandedSize, _ := computeExpandedSize(currentSize, expandFactor)
+					if expandedSize == "" {
+						expandedSize = "20Gi"
+					}
+					cPVC := fmt.Sprintf("%s-expand-clone-pvc-l%d-c%d-d%d", cfg.Cluster.Prefix, loop, c, level)
+					cPod := fmt.Sprintf("%s-expand-clone-pod-l%d-c%d-d%d", cfg.Cluster.Prefix, loop, c, level)
+					emitClonePVCYAML(cPVC, cfg.Cluster.Namespace, storageClass, expandedSize, currentPVC, cfg.Cluster.Prefix)
+					emitPodYAML(cPod, cPVC, cfg.Cluster.Namespace, cfg.Tools.FIO.Image, "Filesystem", cfg.Cluster.Prefix)
+					currentPVC = cPVC
+					currentSize = expandedSize
+				}
+			}
+		}
+
+	case "clone-flatten-stress":
+		depth := cfg.Cluster.Depth
+		if depth < 2 {
+			depth = 2
+		}
+		for loop := 1; loop <= cfg.Cluster.RunLoop; loop++ {
+			for c := 1; c <= cfg.Cluster.Count; c++ {
+				srcPVC := fmt.Sprintf("%s-flat-src-pvc-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				srcPod := fmt.Sprintf("%s-flat-src-pod-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				emitPVCYAML(srcPVC, cfg.Cluster.Namespace, storageClass, cfg.Cluster.PVCSize, "Filesystem", "ReadWriteOnce", cfg.Cluster.Prefix)
+				emitPodYAML(srcPod, srcPVC, cfg.Cluster.Namespace, cfg.Tools.FIO.Image, "Filesystem", cfg.Cluster.Prefix)
+
+				currentPVC := srcPVC
+				for d := 1; d < depth; d++ {
+					pvcName := fmt.Sprintf("%s-flat-clone-pvc-l%d-c%d-d%d", cfg.Cluster.Prefix, loop, c, d)
+					emitClonePVCYAML(pvcName, cfg.Cluster.Namespace, storageClass, cfg.Cluster.PVCSize, currentPVC, cfg.Cluster.Prefix)
+					currentPVC = pvcName
+				}
+				leafPVC := fmt.Sprintf("%s-flat-leaf-pvc-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				leafPod := fmt.Sprintf("%s-flat-leaf-pod-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				emitClonePVCYAML(leafPVC, cfg.Cluster.Namespace, storageClass, cfg.Cluster.PVCSize, currentPVC, cfg.Cluster.Prefix)
+				emitPodYAML(leafPod, leafPVC, cfg.Cluster.Namespace, cfg.Tools.FIO.Image, "Filesystem", cfg.Cluster.Prefix)
+			}
+		}
+
+	case "snapshot-fork-lifecycle":
+		for loop := 1; loop <= cfg.Cluster.RunLoop; loop++ {
+			for c := 1; c <= cfg.Cluster.Count; c++ {
+				srcPVC := fmt.Sprintf("%s-fork-src-pvc-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				srcPod := fmt.Sprintf("%s-fork-src-pod-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				snapNameA := fmt.Sprintf("%s-fork-snap-a-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				snapNameB := fmt.Sprintf("%s-fork-snap-b-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				clonePVCNameA := fmt.Sprintf("%s-fork-clone-a-pvc-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				clonePodNameA := fmt.Sprintf("%s-fork-clone-a-pod-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				clonePVCNameB := fmt.Sprintf("%s-fork-clone-b-pvc-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				clonePodNameB := fmt.Sprintf("%s-fork-clone-b-pod-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+
+				emitPVCYAML(srcPVC, cfg.Cluster.Namespace, storageClass, cfg.Cluster.PVCSize, "Filesystem", "ReadWriteOnce", cfg.Cluster.Prefix)
+				emitPodYAML(srcPod, srcPVC, cfg.Cluster.Namespace, cfg.Tools.FIO.Image, "Filesystem", cfg.Cluster.Prefix)
+				emitVolumeSnapshotYAML(snapNameA, cfg.Cluster.Namespace, srcPVC, cfg.Cluster.SnapshotClass)
+				emitVolumeSnapshotYAML(snapNameB, cfg.Cluster.Namespace, srcPVC, cfg.Cluster.SnapshotClass)
+				emitRestorePVCYAML(clonePVCNameA, cfg.Cluster.Namespace, storageClass, cfg.Cluster.PVCSize, snapNameA, cfg.Cluster.Prefix)
+				emitRestorePVCYAML(clonePVCNameB, cfg.Cluster.Namespace, storageClass, cfg.Cluster.PVCSize, snapNameB, cfg.Cluster.Prefix)
+				emitPodYAML(clonePodNameA, clonePVCNameA, cfg.Cluster.Namespace, cfg.Tools.FIO.Image, "Filesystem", cfg.Cluster.Prefix)
+				emitPodYAML(clonePodNameB, clonePVCNameB, cfg.Cluster.Namespace, cfg.Tools.FIO.Image, "Filesystem", cfg.Cluster.Prefix)
+			}
+		}
+
+	case "block-lifecycle":
+		for loop := 1; loop <= cfg.Cluster.RunLoop; loop++ {
+			for c := 1; c <= cfg.Cluster.Count; c++ {
+				srcPVC := fmt.Sprintf("%s-block-src-pvc-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				srcPod := fmt.Sprintf("%s-block-src-pod-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				emitPVCYAML(srcPVC, cfg.Cluster.Namespace, storageClass, cfg.Cluster.PVCSize, "Block", "ReadWriteOnce", cfg.Cluster.Prefix)
+				emitPodYAML(srcPod, srcPVC, cfg.Cluster.Namespace, cfg.Tools.FIO.Image, "Block", cfg.Cluster.Prefix)
+
+				currentPVC := srcPVC
+				for level := 1; level <= cfg.Cluster.Depth; level++ {
+					cPVC := fmt.Sprintf("%s-block-clone-pvc-l%d-c%d-d%d", cfg.Cluster.Prefix, loop, c, level)
+					cPod := fmt.Sprintf("%s-block-clone-pod-l%d-c%d-d%d", cfg.Cluster.Prefix, loop, c, level)
+					emitBlockClonePVCYAML(cPVC, cfg.Cluster.Namespace, storageClass, cfg.Cluster.PVCSize, currentPVC, cfg.Cluster.Prefix)
+					emitPodYAML(cPod, cPVC, cfg.Cluster.Namespace, cfg.Tools.FIO.Image, "Block", cfg.Cluster.Prefix)
+					currentPVC = cPVC
+				}
+			}
+		}
+
+	case "snapshot-burst-storm":
+		burstCount := 10
+		for loop := 1; loop <= cfg.Cluster.RunLoop; loop++ {
+			for c := 1; c <= cfg.Cluster.Count; c++ {
+				srcPVC := fmt.Sprintf("%s-burst-src-pvc-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				srcPod := fmt.Sprintf("%s-burst-src-pod-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				emitPVCYAML(srcPVC, cfg.Cluster.Namespace, storageClass, cfg.Cluster.PVCSize, "Filesystem", "ReadWriteOnce", cfg.Cluster.Prefix)
+				emitPodYAML(srcPod, srcPVC, cfg.Cluster.Namespace, cfg.Tools.FIO.Image, "Filesystem", cfg.Cluster.Prefix)
+
+				for b := 1; b <= burstCount; b++ {
+					sName := fmt.Sprintf("%s-burst-snap-l%d-c%d-b%d", cfg.Cluster.Prefix, loop, c, b)
+					emitVolumeSnapshotYAML(sName, cfg.Cluster.Namespace, srcPVC, cfg.Cluster.SnapshotClass)
+				}
+				sampleSnap := fmt.Sprintf("%s-burst-snap-l%d-c%d-b%d", cfg.Cluster.Prefix, loop, c, burstCount)
+				samplePVC := fmt.Sprintf("%s-burst-verify-pvc-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				samplePod := fmt.Sprintf("%s-burst-verify-pod-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				emitRestorePVCYAML(samplePVC, cfg.Cluster.Namespace, storageClass, cfg.Cluster.PVCSize, sampleSnap, cfg.Cluster.Prefix)
+				emitPodYAML(samplePod, samplePVC, cfg.Cluster.Namespace, cfg.Tools.FIO.Image, "Filesystem", cfg.Cluster.Prefix)
+			}
+		}
+
+	case "cephfs-rwx-lifecycle":
+		cephfsSC := cfg.Cluster.CephFS.StorageClass
+		if cephfsSC == "" {
+			cephfsSC = "ocs-storagecluster-cephfs"
+		}
+		for loop := 1; loop <= cfg.Cluster.RunLoop; loop++ {
+			for c := 1; c <= cfg.Cluster.Count; c++ {
+				rwxPVC := fmt.Sprintf("%s-rwx-src-pvc-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				pod1 := fmt.Sprintf("%s-rwx-pod1-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				pod2 := fmt.Sprintf("%s-rwx-pod2-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				snapName := fmt.Sprintf("%s-rwx-snap-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				restoredPVC := fmt.Sprintf("%s-rwx-clone-pvc-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				vPod1 := fmt.Sprintf("%s-rwx-vpod1-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				vPod2 := fmt.Sprintf("%s-rwx-vpod2-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+
+				emitPVCYAML(rwxPVC, cfg.Cluster.Namespace, cephfsSC, cfg.Cluster.PVCSize, "Filesystem", "ReadWriteMany", cfg.Cluster.Prefix)
+				emitPodYAML(pod1, rwxPVC, cfg.Cluster.Namespace, cfg.Tools.FIO.Image, "Filesystem", cfg.Cluster.Prefix)
+				emitPodYAML(pod2, rwxPVC, cfg.Cluster.Namespace, cfg.Tools.FIO.Image, "Filesystem", cfg.Cluster.Prefix)
+				emitVolumeSnapshotYAML(snapName, cfg.Cluster.Namespace, rwxPVC, cfg.Cluster.SnapshotClass)
+				emitRestoreRWXPVCYAML(restoredPVC, cfg.Cluster.Namespace, cephfsSC, cfg.Cluster.PVCSize, snapName, cfg.Cluster.Prefix)
+				emitPodYAML(vPod1, restoredPVC, cfg.Cluster.Namespace, cfg.Tools.FIO.Image, "Filesystem", cfg.Cluster.Prefix)
+				emitPodYAML(vPod2, restoredPVC, cfg.Cluster.Namespace, cfg.Tools.FIO.Image, "Filesystem", cfg.Cluster.Prefix)
+			}
+		}
 	}
 
 	return nil
@@ -872,4 +2655,53 @@ spec:
     name: %s
 ---
 `, name, namespace, prefix, size, sc, sourcePVC)
+}
+
+func emitBlockClonePVCYAML(name, namespace, sc, size, sourcePVC, prefix string) {
+ fmt.Printf(`apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: %s
+  namespace: %s
+  labels:
+    app: %s
+    role: block-clone
+spec:
+  accessModes:
+    - ReadWriteOnce
+  volumeMode: Block
+  resources:
+    requests:
+      storage: %s
+  storageClassName: %s
+  dataSource:
+    kind: PersistentVolumeClaim
+    name: %s
+---
+`, name, namespace, prefix, size, sc, sourcePVC)
+}
+
+func emitRestoreRWXPVCYAML(name, namespace, sc, size, snapName, prefix string) {
+ fmt.Printf(`apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: %s
+  namespace: %s
+  labels:
+    app: %s
+    role: rwx-restore
+spec:
+  accessModes:
+    - ReadWriteMany
+  volumeMode: Filesystem
+  resources:
+    requests:
+      storage: %s
+  storageClassName: %s
+  dataSource:
+    apiGroup: snapshot.storage.k8s.io
+    kind: VolumeSnapshot
+    name: %s
+---
+`, name, namespace, prefix, size, sc, snapName)
 }
