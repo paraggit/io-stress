@@ -77,8 +77,8 @@ func newRunCmd() *cobra.Command {
 
 	testCmd := &cobra.Command{
 		Use:   "test",
-		Short: "Run lifecycle test suites (snapshot-lifecycle, clone-lifecycle, snapshot-inflight-io, clone-expand-lifecycle, clone-flatten-stress, snapshot-fork-lifecycle)",
-		Long:  "Run lifecycle test suites such as snapshot-lifecycle, clone-lifecycle, snapshot-inflight-io, clone-expand-lifecycle, clone-flatten-stress, or snapshot-fork-lifecycle.",
+		Short: "Run lifecycle test suites (snapshot-lifecycle, clone-lifecycle, snapshot-inflight-io, clone-expand-lifecycle, clone-flatten-stress, snapshot-fork-lifecycle, block-lifecycle, snapshot-burst-storm, cephfs-rwx-lifecycle)",
+		Long:  "Run lifecycle test suites such as snapshot-lifecycle, clone-lifecycle, snapshot-inflight-io, clone-expand-lifecycle, clone-flatten-stress, snapshot-fork-lifecycle, block-lifecycle, snapshot-burst-storm, or cephfs-rwx-lifecycle.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return cmd.Help()
 		},
@@ -157,7 +157,43 @@ func newRunCmd() *cobra.Command {
 	}
 	addTestFlags(forkTestCmd.Flags())
 
-	testCmd.AddCommand(snapTestCmd, cloneTestCmd, inflightTestCmd, expandTestCmd, flattenTestCmd, forkTestCmd)
+	blockTestCmd := &cobra.Command{
+		Use:           "block-lifecycle",
+		Short:         "Run raw block mode snapshot and clone lifecycle test (Medium)",
+		Long:          "Run raw block mode (volumeMode: Block) snapshot and clone chain test with crc32c block verification and discard/alignment testing.",
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return executeTestRun(cmd, "block-lifecycle")
+		},
+	}
+	addTestFlags(blockTestCmd.Flags())
+
+	burstTestCmd := &cobra.Command{
+		Use:           "snapshot-burst-storm",
+		Short:         "Run snapshot burst and CSI rate-limiting storm test (Medium)",
+		Long:          "Trigger a rapid burst of simultaneous snapshots to test CSI controller rate-limiting, thread pool exhaustion, and batch deletion.",
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return executeTestRun(cmd, "snapshot-burst-storm")
+		},
+	}
+	addTestFlags(burstTestCmd.Flags())
+
+	cephfsRWXTestCmd := &cobra.Command{
+		Use:           "cephfs-rwx-lifecycle",
+		Short:         "Run CephFS ReadWriteMany multi-pod snapshot and clone test (Medium)",
+		Long:          "Create a shared CephFS RWX volume mounted by multiple concurrent pods, snapshot and clone the volume, and verify MDS capability coherency across nodes.",
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return executeTestRun(cmd, "cephfs-rwx-lifecycle")
+		},
+	}
+	addTestFlags(cephfsRWXTestCmd.Flags())
+
+	testCmd.AddCommand(snapTestCmd, cloneTestCmd, inflightTestCmd, expandTestCmd, flattenTestCmd, forkTestCmd, blockTestCmd, burstTestCmd, cephfsRWXTestCmd)
 	runCmd.AddCommand(fioCmd, objectCmd, testCmd)
 	return runCmd
 }

@@ -218,6 +218,36 @@ func TestRunCommandSelectsWorkload(t *testing.T) {
 			t.Fatalf("count = %d, want count=4", cfg.Cluster.Count)
 		}
 	})
+
+	t.Run("test block-lifecycle", func(t *testing.T) {
+		cfg, testType := mustParseTestRun(t, "run", "test", "block-lifecycle", "--depth", "3", "--count", "2")
+		if testType != "block-lifecycle" {
+			t.Fatalf("testType = %q, want block-lifecycle", testType)
+		}
+		if cfg.Cluster.Depth != 3 || cfg.Cluster.Count != 2 {
+			t.Fatalf("depth = %d, count = %d, want depth=3, count=2", cfg.Cluster.Depth, cfg.Cluster.Count)
+		}
+	})
+
+	t.Run("test snapshot-burst-storm", func(t *testing.T) {
+		cfg, testType := mustParseTestRun(t, "run", "test", "snapshot-burst-storm", "--count", "3")
+		if testType != "snapshot-burst-storm" {
+			t.Fatalf("testType = %q, want snapshot-burst-storm", testType)
+		}
+		if cfg.Cluster.Count != 3 {
+			t.Fatalf("count = %d, want count=3", cfg.Cluster.Count)
+		}
+	})
+
+	t.Run("test cephfs-rwx-lifecycle", func(t *testing.T) {
+		cfg, testType := mustParseTestRun(t, "run", "test", "cephfs-rwx-lifecycle", "--count", "2", "--run-loop", "4")
+		if testType != "cephfs-rwx-lifecycle" {
+			t.Fatalf("testType = %q, want cephfs-rwx-lifecycle", testType)
+		}
+		if cfg.Cluster.Count != 2 || cfg.Cluster.RunLoop != 4 {
+			t.Fatalf("count = %d, runLoop = %d, want count=2, runLoop=4", cfg.Cluster.Count, cfg.Cluster.RunLoop)
+		}
+	})
 }
 
 func TestRunCommandRejectsBadWorkloadWords(t *testing.T) {

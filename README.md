@@ -768,6 +768,15 @@ You can test deep snapshot chains, clone chains, in-flight I/O crash-consistency
 
 # Snapshot rollback & fork divergence isolation (High Scenario - P1)
 ./odf-io-stress run test snapshot-fork-lifecycle --count 4 --run-loop 10
+
+# Raw block volume snapshot & clone lifecycle (Medium Scenario - P2)
+./odf-io-stress run test block-lifecycle --depth 4 --run-loop 10
+
+# Snapshot burst storm & CSI rate-limiting (Medium Scenario - P2)
+./odf-io-stress run test snapshot-burst-storm --count 4 --run-loop 5
+
+# CephFS ReadWriteMany (RWX) multi-pod snapshot & clone (Medium Scenario - P2)
+./odf-io-stress run test cephfs-rwx-lifecycle --count 4 --run-loop 10
 ```
 
 | Parameter | Default | Description |
@@ -816,6 +825,21 @@ You can test deep snapshot chains, clone chains, in-flight I/O crash-consistency
   1. Takes point-in-time snapshots of different volume revisions (Dataset A vs Dataset B).
   2. Restores independent clones from each snapshot branch.
   3. Writes divergent data to each clone and validates zero cross-branch data bleeding or COW leakage.
+
+- **Raw Block Volume Lifecycle (`block-lifecycle`) - [Medium P2]**:
+  1. Creates raw block mode (`volumeMode: Block`, `/dev/rbdblock`) source PVC and seeds data.
+  2. Builds snapshot and clone chains across levels.
+  3. Validates direct block integrity, sparse extent maps, and discard/alignment verification.
+
+- **Snapshot Burst Storm & Rate-Limiting (`snapshot-burst-storm`) - [Medium P2]**:
+  1. Fires rapid bursts of simultaneous snapshots against active volumes.
+  2. Stresses CSI controller worker pool, gRPC rate-limiting, and queue saturation.
+  3. Restores and validates sample snapshots, then verifies batch concurrent deletion.
+
+- **CephFS RWX Multi-Pod Lifecycle (`cephfs-rwx-lifecycle`) - [Medium P2]**:
+  1. Creates shared CephFS `ReadWriteMany` (RWX) volume mounted across multiple concurrent pods.
+  2. Snapshots and clones the active RWX filesystem.
+  3. Verifies MDS capability coherency, multi-node lock release, and file parity.
 
 ### Troubleshooting false-positive verify errors
 

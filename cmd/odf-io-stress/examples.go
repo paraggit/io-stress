@@ -371,4 +371,37 @@ var testExamples = map[string]string{
 # Preview manifests
 ./odf-io-stress run test snapshot-fork-lifecycle --count 2 --run-loop 1 --dry-run
 `,
+	"block-lifecycle": `# Default raw block mode snapshot and clone lifecycle test (Medium scenario)
+./odf-io-stress run test block-lifecycle
+
+# Configure depth and iterations for raw block volumes
+./odf-io-stress run test block-lifecycle --depth 4 --run-loop 10
+
+# Configure parallel block clone operations
+./odf-io-stress run test block-lifecycle --depth 3 --count 4 --run-loop 5
+
+# Preview manifests
+./odf-io-stress run test block-lifecycle --depth 2 --count 2 --dry-run
+`,
+	"snapshot-burst-storm": `# Default snapshot burst and rate-limiting storm test (Medium scenario)
+./odf-io-stress run test snapshot-burst-storm
+
+# Run 4 parallel burst storms of 10 simultaneous snapshots
+./odf-io-stress run test snapshot-burst-storm --count 4 --run-loop 5
+
+# Preview manifests
+./odf-io-stress run test snapshot-burst-storm --count 2 --dry-run
+`,
+	"cephfs-rwx-lifecycle": `# Default CephFS ReadWriteMany multi-pod snapshot and clone test (Medium scenario)
+./odf-io-stress run test cephfs-rwx-lifecycle
+
+# Configure iterations and parallel RWX volumes
+./odf-io-stress run test cephfs-rwx-lifecycle --count 4 --run-loop 10
+
+# Custom CephFS StorageClass
+./odf-io-stress run test cephfs-rwx-lifecycle --cephfs-storage-class ocs-storagecluster-cephfs --count 2
+
+# Preview manifests
+./odf-io-stress run test cephfs-rwx-lifecycle --count 2 --dry-run
+`,
 }
