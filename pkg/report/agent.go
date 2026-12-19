@@ -99,6 +99,8 @@ type UsedOptions struct {
 	ObjectCount            int    `json:"object-count,omitempty"`
 	ObjectSizeMix          string `json:"object-size-mix,omitempty"`
 	ObjectWorkers          int    `json:"object-workers,omitempty"`
+	ObjectConcurrency      int    `json:"object-concurrency,omitempty"`
+	ObjectTrackInflight    bool   `json:"object-track-inflight,omitempty"`
 	ObjectKeyLayout        string `json:"object-key-layout,omitempty"`
 	ObjectVerify           string `json:"object-verify,omitempty"`
 	ObjectVersioned        int    `json:"object-versioned,omitempty"`
@@ -139,6 +141,8 @@ type objectOnlyOptions struct {
 	ObjectCount            int    `json:"object-count,omitempty"`
 	ObjectSizeMix          string `json:"object-size-mix,omitempty"`
 	ObjectWorkers          int    `json:"object-workers,omitempty"`
+	ObjectConcurrency      int    `json:"object-concurrency,omitempty"`
+	ObjectTrackInflight    bool   `json:"object-track-inflight,omitempty"`
 	ObjectKeyLayout        string `json:"object-key-layout,omitempty"`
 	ObjectVerify           string `json:"object-verify,omitempty"`
 	ObjectVersioned        int    `json:"object-versioned,omitempty"`
@@ -181,6 +185,8 @@ func (o UsedOptions) MarshalJSON() ([]byte, error) {
 		ObjectCount:            o.ObjectCount,
 		ObjectSizeMix:          o.ObjectSizeMix,
 		ObjectWorkers:          o.ObjectWorkers,
+		ObjectConcurrency:      o.ObjectConcurrency,
+		ObjectTrackInflight:    o.ObjectTrackInflight,
 		ObjectKeyLayout:        o.ObjectKeyLayout,
 		ObjectVerify:           o.ObjectVerify,
 		ObjectVersioned:        o.ObjectVersioned,

@@ -48,7 +48,11 @@ type degradedEvent struct {
 // this file is that an external observer (jq, a log pipeline, a human)
 // reads this stream hours or days after the run.
 type Event struct {
+	// TS is when the attempt ended. Start is when it began, so start..ts is
+	// the window another attempt on the same key can be compared against.
 	TS        time.Time `json:"ts"`
+	Start     time.Time `json:"start,omitzero"`
+	RunID     string    `json:"runId,omitempty"`
 	Worker    int       `json:"worker"`
 	Bucket    string    `json:"bucket"`
 	Op        string    `json:"op"`
@@ -59,6 +63,17 @@ type Event struct {
 	LatencyMs float64   `json:"latencyMs"`
 	Attempt   int       `json:"attempt,omitempty"`
 	RequestID string    `json:"requestId,omitempty"`
+	// Error is the S3 error text, capped, so a server-side message such as
+	// a DB pool exhaustion reaches the stream and not only the S3 code.
+	Error string `json:"error,omitempty"`
+	// Iteration is the sustained-mode pass (1 is the first walk of the
+	// shard). Zero means the call was not made from a walk.
+	Iteration int `json:"iteration,omitempty"`
+	// InFlight is how many uploads of this same key were running when this
+	// call started, itself included. Set only with in-flight tracking on,
+	// and only for uploads. Overlap is true when that number is above one.
+	InFlight int  `json:"inFlight,omitempty"`
+	Overlap  bool `json:"overlap,omitempty"`
 }
 
 // Emitter writes Events as NDJSON to an underlying io.Writer, one per
@@ -79,6 +94,7 @@ type Emitter struct {
 	mu         sync.Mutex
 	w          *bufio.Writer
 	worker     int
+	runID      string
 	sampleRate int
 	okSeen     uint64
 	// writeErr is the first error the underlying writer ever returned, kept
@@ -109,6 +125,14 @@ func (e *Emitter) SetAutoFlush(on bool) {
 	e.autoFlush = on
 }
 
+// SetRunID stamps every later Event with the run id, so streams from
+// separate runs that end up in one log pipeline stay apart.
+func (e *Emitter) SetRunID(id string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.runID = id
+}
+
 // NewEmitter returns an Emitter that stamps every Event with worker and
 // writes NDJSON to w. sampleRate controls how many "ok" events are
 // emitted: 1 in sampleRate. A sampleRate of 1 or less emits every event,
@@ -136,9 +160,13 @@ func NewEmitter(w io.Writer, worker, sampleRate int) *Emitter {
 func (e *Emitter) Emit(ev Event) {
 	ev.Worker = e.worker
 	ev.TS = time.Now().UTC()
+	if !ev.Start.IsZero() {
+		ev.Start = ev.Start.UTC()
+	}
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	ev.RunID = e.runID
 
 	if ev.Status == "ok" && !e.shouldSampleOKLocked() {
 		return

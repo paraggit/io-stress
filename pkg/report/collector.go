@@ -57,6 +57,22 @@ type ObjectResult struct {
 	// Generations is how many extra times a sustained write or read role
 	// re-walked its shard. Zero is a single pass.
 	Generations uint64 `json:"generations,omitempty"`
+
+	// RunID ties this result to the run that produced it, so results and
+	// event streams from separate runs stay apart in one log pipeline.
+	RunID string `json:"runId,omitempty"`
+	// Concurrency is the in-worker parallelism this result was produced
+	// under. Together with the worker count it names the matrix cell.
+	Concurrency int `json:"concurrency,omitempty"`
+	// ConcurrentSameKey is how many uploads ran alongside another upload of
+	// the same bucket and key. Zero with tracking on means the harness never
+	// collided with itself, which points a failure at the server. It is
+	// absent when tracking is off.
+	ConcurrentSameKey *uint64 `json:"concurrentSameKey,omitempty"`
+	// S3OpErrors and S3OpRetries are the failed and retried attempts keyed
+	// "<op>/<code>", for example "PutObject/InternalError".
+	S3OpErrors  map[string]uint64 `json:"s3OpErrors,omitempty"`
+	S3OpRetries map[string]uint64 `json:"s3OpRetries,omitempty"`
 }
 
 // OpStat is the latency summary for one S3 operation.

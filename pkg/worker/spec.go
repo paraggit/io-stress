@@ -49,6 +49,12 @@ type Spec struct {
 	Provisioning          string              `json:"provisioning"`
 	Resume                bool                `json:"resume"`
 
+	// RunID is stamped on every event and result this worker writes.
+	RunID string `json:"runId,omitempty"`
+	// TrackInflight turns on the same-key upload diagnostic. It records an
+	// overlap and never delays an upload.
+	TrackInflight bool `json:"trackInflight,omitempty"`
+
 	// EventsPath is where this worker writes one NDJSON objstore.Event per
 	// attempted S3 call. Empty disables the stream. "-" writes to the
 	// worker's stdout, which is how an in-cluster run ships the stream out:

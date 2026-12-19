@@ -71,6 +71,8 @@ func usedRunOptions(cfg *config.Config, configPath, recipe string) report.UsedOp
 		opts.ObjectCount = o.ObjectsPerBucket
 		opts.ObjectSizeMix = config.FormatSizeMix(o.SizeMix)
 		opts.ObjectWorkers = o.Workers
+		opts.ObjectConcurrency = o.WorkerConcurrency
+		opts.ObjectTrackInflight = o.TrackInflight
 		opts.ObjectKeyLayout = o.KeyLayout
 		opts.ObjectVerify = o.VerifyMode
 		opts.ObjectVersioned = o.VersionedBuckets

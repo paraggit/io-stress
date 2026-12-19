@@ -57,6 +57,9 @@ func writeObjectSummary(w io.Writer, results []JobResult, s Summary) {
 	var written, verified, failed, bytes, mismatches uint64
 	skipped := map[string]struct{}{}
 	errs := map[string]uint64{}
+	opErrs := map[string]uint64{}
+	var sameKey uint64
+	tracked := false
 	var binds []float64
 	for _, r := range results {
 		o := r.ObjectOutput
@@ -87,6 +90,13 @@ func writeObjectSummary(w io.Writer, results []JobResult, s Summary) {
 		for code, n := range o.S3Errors {
 			errs[code] += n
 		}
+		for k, n := range o.S3OpErrors {
+			opErrs[k] += n
+		}
+		if o.ConcurrentSameKey != nil {
+			tracked = true
+			sameKey += *o.ConcurrentSameKey
+		}
 		if st, exists := o.Ops["bind"]; exists && st.Count > 0 {
 			binds = append(binds, st.MaxMs)
 		}
@@ -103,6 +113,12 @@ func writeObjectSummary(w io.Writer, results []JobResult, s Summary) {
 	}
 	if len(errs) > 0 {
 		fmt.Fprintf(w, "  Object S3 errors - %s\n", topErrors(errs, 5))
+	}
+	if len(opErrs) > 0 {
+		fmt.Fprintf(w, "  Object S3 errors by op - %s\n", topErrors(opErrs, 5))
+	}
+	if tracked {
+		fmt.Fprintf(w, "  Object same-key overlaps - %d\n", sameKey)
 	}
 	if len(binds) > 0 {
 		sort.Float64s(binds)

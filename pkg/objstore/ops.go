@@ -97,6 +97,7 @@ func (c *Client) PutObject(ctx context.Context, bucket, key string, size int64, 
 			VersionID: aws.ToString(res.VersionId),
 			RequestID: metaRequestID(res.ResultMetadata),
 		}
+		noteRequestID(ctx, out.RequestID)
 		return nil
 	})
 	return out, err
@@ -127,6 +128,7 @@ func (c *Client) GetObject(ctx context.Context, bucket, key, versionID, rangeHea
 			RequestID: metaRequestID(res.ResultMetadata),
 			Metadata:  res.Metadata,
 		}
+		noteRequestID(ctx, out.RequestID)
 		return nil
 	})
 	return out, err
@@ -151,6 +153,7 @@ func (c *Client) HeadObject(ctx context.Context, bucket, key, versionID string) 
 			RequestID: metaRequestID(res.ResultMetadata),
 			Metadata:  res.Metadata,
 		}
+		noteRequestID(ctx, out.RequestID)
 		return nil
 	})
 	return out, err
@@ -415,6 +418,7 @@ func (c *Client) UploadMultipart(ctx context.Context, bucket, key string, size, 
 			return err
 		}
 		out = res
+		noteRequestID(ctx, out.RequestID)
 		return nil
 	})
 	return out, err
