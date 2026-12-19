@@ -85,6 +85,8 @@ After a run, `summary.json` field `options` is the effective set that was used. 
 | `--object-count` | `5000` | Objects per bucket |
 | `--object-size-mix` | `4KB:60,1MB:30,16MB:10` | Weighted object sizes |
 | `--object-workers` | `4` | Worker pods per object phase |
+| `--object-concurrency` | `32` | Concurrent S3 operations inside each worker pod |
+| `--object-track-inflight` | `false` | Flag and count uploads that overlap another upload of the same key; never serialises uploads |
 | `--object-key-layout` | `hashed` | Object key layout: `hashed`, `flat`, or `deep` |
 | `--object-verify` | `full` | Object verify mode: `full`, `etag`, or `sample` |
 | `--object-versioned` | `2` | How many buckets have versioning enabled |

@@ -24,14 +24,62 @@ type Stats struct {
 	errors  map[string]uint64
 	samples map[string]string
 	retries uint64
+	// opErrors and opRetries break the same counts down by operation, keyed
+	// "<op>/<code>", so a PutObject-only failure is not buried in a total.
+	opErrors  map[string]uint64
+	opRetries map[string]uint64
 }
 
 func NewStats() *Stats {
 	return &Stats{
-		ops:     map[string]*latency{},
-		errors:  map[string]uint64{},
-		samples: map[string]string{},
+		ops:       map[string]*latency{},
+		errors:    map[string]uint64{},
+		samples:   map[string]string{},
+		opErrors:  map[string]uint64{},
+		opRetries: map[string]uint64{},
 	}
+}
+
+// NoteOp counts one failed attempt against its operation. status is "error"
+// for a terminal failure and "retry" for one that will be tried again.
+func (s *Stats) NoteOp(op, status, code string) {
+	if s == nil {
+		return
+	}
+	if code == "" {
+		code = "Unknown"
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if status == "retry" {
+		s.opRetries[op+"/"+code]++
+		return
+	}
+	s.opErrors[op+"/"+code]++
+}
+
+// OpErrors returns terminal failures keyed "<op>/<code>".
+func (s *Stats) OpErrors() map[string]uint64 {
+	return s.copyOf(func() map[string]uint64 { return s.opErrors })
+}
+
+// OpRetries returns retried attempts keyed "<op>/<code>".
+func (s *Stats) OpRetries() map[string]uint64 {
+	return s.copyOf(func() map[string]uint64 { return s.opRetries })
+}
+
+func (s *Stats) copyOf(pick func() map[string]uint64) map[string]uint64 {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	src := pick()
+	out := make(map[string]uint64, len(src))
+	for k, v := range src {
+		out[k] = v
+	}
+	return out
 }
 
 func (s *Stats) Observe(op string, d time.Duration) {

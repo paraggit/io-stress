@@ -57,6 +57,9 @@ func Run(ctx context.Context, spec *Spec, w io.Writer) error {
 		return err
 	}
 	defer closeEvents()
+	if rt.events != nil {
+		rt.events.SetRunID(spec.RunID)
+	}
 	results, runErr := rt.dispatch()
 	for _, res := range results {
 		rt.em.result(res)
@@ -263,12 +266,15 @@ func (rt *runtime) each(fn func(context.Context, *objstore.Client, *acc) error) 
 		stats := objstore.NewStats()
 		a := rt.newAcc(b, stats)
 		a.deadline = rt.bucketDeadline(idx)
+		if rt.spec.TrackInflight {
+			a.inflight = objstore.NewInflightTracker()
+		}
 		if skipClient(rt.spec.Role, b) {
 			a.skip(skipClientReason(rt.spec.Role))
 			out = append(out, a.finish())
 			continue
 		}
-		c, err := rt.open(b, stats)
+		c, err := rt.open(b, stats, a.inflight)
 		if err != nil {
 			a.fail(err)
 			out = append(out, a.finish())
@@ -302,6 +308,7 @@ func (rt *runtime) bucketDeadline(idx int) time.Time {
 // repeat runs body once and then keeps re-running it until the bucket's
 // sustained deadline passes. With no deadline it is exactly one pass.
 func (a *acc) repeat(body func()) {
+	a.iteration = 1
 	for {
 		body()
 		if a.deadline.IsZero() || a.ctx.Err() != nil || !time.Now().Before(a.deadline) {
@@ -309,6 +316,7 @@ func (a *acc) repeat(body func()) {
 		}
 		a.mu.Lock()
 		a.res.Generations++
+		a.iteration = int(a.res.Generations) + 1
 		a.mu.Unlock()
 	}
 }
@@ -332,7 +340,7 @@ func skipClientReason(role string) string {
 	return "obc-only: bucket left full; OBC delete is the finalizer case"
 }
 
-func (rt *runtime) open(b BucketSpec, stats *objstore.Stats) (*objstore.Client, error) {
+func (rt *runtime) open(b BucketSpec, stats *objstore.Stats, inflight *objstore.InflightTracker) (*objstore.Client, error) {
 	ak, sk, err := readCreds(b)
 	if err != nil {
 		return nil, err
@@ -359,6 +367,7 @@ func (rt *runtime) open(b BucketSpec, stats *objstore.Stats) (*objstore.Client, 
 		OpTimeout:   rt.spec.OpTimeout.Duration(),
 		Stats:       stats,
 		Events:      rt.events,
+		Inflight:    inflight,
 	})
 }
 
@@ -412,6 +421,12 @@ type acc struct {
 	// deadline is when this bucket's sustained loop stops. Zero means a
 	// single pass over the shard.
 	deadline time.Time
+
+	// iteration is the sustained pass walk() is running, 1 for the first.
+	// It is zero outside write and read, which never repeat.
+	iteration int
+	// inflight is the same-key upload diagnostic, nil when it is off.
+	inflight *objstore.InflightTracker
 }
 
 func (rt *runtime) newAcc(b BucketSpec, stats *objstore.Stats) *acc {
@@ -428,6 +443,8 @@ func (rt *runtime) newAcc(b BucketSpec, stats *objstore.Stats) *acc {
 			Phase:        rt.spec.Phase,
 			Worker:       rt.spec.Worker,
 			Seed:         rt.spec.Seed,
+			RunID:        rt.spec.RunID,
+			Concurrency:  rt.spec.Concurrency,
 			Capabilities: b.Capabilities,
 			ProbeDetail:  b.ProbeDetail,
 			Ops:          map[string]report.OpStat{},
@@ -551,6 +568,12 @@ func (a *acc) finish() report.ObjectResult {
 		a.res.S3Errors = a.stats.Errors()
 		a.res.S3ErrorSamples = a.stats.ErrorSamples()
 		a.res.Retries = a.stats.Retries()
+		a.res.S3OpErrors = nonEmpty(a.stats.OpErrors())
+		a.res.S3OpRetries = nonEmpty(a.stats.OpRetries())
+	}
+	if a.inflight != nil {
+		n := a.inflight.Overlaps()
+		a.res.ConcurrentSameKey = &n
 	}
 	if a.res.Ops == nil {
 		a.res.Ops = map[string]report.OpStat{}
@@ -579,6 +602,14 @@ func (a *acc) finish() report.ObjectResult {
 		}
 	}
 	return a.res
+}
+
+// nonEmpty drops an empty map so a clean result carries no empty breakdown.
+func nonEmpty(m map[string]uint64) map[string]uint64 {
+	if len(m) == 0 {
+		return nil
+	}
+	return m
 }
 
 func convertOps(in map[string]objstore.OpStat) map[string]report.OpStat {

@@ -739,6 +739,8 @@ func (o *objectRun) jobSpec(phase, role string, job waveJob) (worker.Spec, []k8s
 		Worker:                job.Worker,
 		Workers:               job.Workers,
 		Seed:                  obj.Seed,
+		RunID:                 o.cfg.Cluster.RunID,
+		TrackInflight:         obj.TrackInflight,
 		Buckets:               buckets,
 		ObjectsPerBucket:      obj.ObjectsPerBucket,
 		KeyPrefix:             obj.KeyPrefix,

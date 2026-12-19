@@ -259,6 +259,25 @@ var workloadExamples = map[string]string{
 ./odf-io-stress run object --object-resume --object-seed <seed> \
   --object-phases verify --results-dir results/noobaa-check
 
+# Concurrency matrix. Run the four cells under one load and compare them.
+# --object-track-inflight only reports same-key overlaps; it never serialises
+# Single worker, one upload at a time
+./odf-io-stress run object noobaa --object-duration 10m --object-events \
+  --object-workers 1 --object-concurrency 1 --object-track-inflight \
+  --results-dir results/matrix-w1-c1
+# Four workers, one upload at a time each
+./odf-io-stress run object noobaa --object-duration 10m --object-events \
+  --object-workers 4 --object-concurrency 1 --object-track-inflight \
+  --results-dir results/matrix-w4-c1
+# One worker, ten concurrent uploads
+./odf-io-stress run object noobaa --object-duration 10m --object-events \
+  --object-workers 1 --object-concurrency 10 --object-track-inflight \
+  --results-dir results/matrix-w1-c10
+# Four workers, ten concurrent uploads each
+./odf-io-stress run object noobaa --object-duration 10m --object-events \
+  --object-workers 4 --object-concurrency 10 --object-track-inflight \
+  --results-dir results/matrix-w4-c10
+
 # From a config file; flags still override
 ./odf-io-stress run object --config odf-io-stress.yaml --object-profile smoke
 ./odf-io-stress run object --config odf-io-stress.yaml \

@@ -57,6 +57,10 @@ type Options struct {
 	// stream keeps the time axis needed to line failures up against an
 	// external fault timeline. Nil disables the stream entirely.
 	Events *Emitter
+	// Inflight, when set, registers every upload attempt so a second upload
+	// of a key that is already being written is reported on the event and
+	// counted. It only observes; the upload is never delayed.
+	Inflight *InflightTracker
 }
 
 // Client is a path-style S3 client with its own retry counter.
@@ -64,6 +68,7 @@ type Client struct {
 	api        *s3.Client
 	stats      *Stats
 	events     *Emitter
+	inflight   *InflightTracker
 	maxRetries int
 	opTimeout  time.Duration
 }
@@ -117,7 +122,7 @@ func NewClient(ctx context.Context, opt Options) (*Client, error) {
 	if opt.Stats == nil {
 		opt.Stats = NewStats()
 	}
-	return &Client{api: api, stats: opt.Stats, events: opt.Events, maxRetries: opt.MaxRetries, opTimeout: opt.OpTimeout}, nil
+	return &Client{api: api, stats: opt.Stats, events: opt.Events, inflight: opt.Inflight, maxRetries: opt.MaxRetries, opTimeout: opt.OpTimeout}, nil
 }
 
 // Stats returns the counters this client records into.
@@ -149,22 +154,32 @@ func (c *Client) withRetryOn(ctx context.Context, op string, tgt target, fn func
 			return err
 		}
 		callCtx, cancel := c.callContext(ctx)
+		info := &attemptInfo{}
+		callCtx = withAttempt(callCtx, info)
+		var tok *InflightToken
+		if isUpload(op) {
+			tok = c.inflight.Begin(tgt.bucket, tgt.key)
+		}
 		start := time.Now()
 		last = fn(callCtx)
 		d := time.Since(start)
 		cancel()
+		inFlight, overlap := tok.End()
 		c.stats.Observe(op, d)
+		at := attemptEvent{start: start, iteration: iterationOf(ctx), requestID: info.requestID, inFlight: inFlight, overlap: overlap}
 		if last == nil {
-			c.emit(op, tgt, "ok", nil, d, attempt)
+			c.emit(op, tgt, "ok", nil, d, attempt, at)
 			return nil
 		}
 		if !retryable(last) || attempt >= max {
 			c.stats.NoteError(apiCode(last), RequestID(last))
-			c.emit(op, tgt, "error", last, d, attempt)
+			c.stats.NoteOp(op, "error", apiCode(last))
+			c.emit(op, tgt, "error", last, d, attempt, at)
 			return last
 		}
 		c.stats.NoteRetry(apiCode(last), RequestID(last))
-		c.emit(op, tgt, "retry", last, d, attempt)
+		c.stats.NoteOp(op, "retry", apiCode(last))
+		c.emit(op, tgt, "retry", last, d, attempt, at)
 		timer := time.NewTimer(backoff(attempt))
 		select {
 		case <-ctx.Done():
@@ -175,24 +190,47 @@ func (c *Client) withRetryOn(ctx context.Context, op string, tgt target, fn func
 	}
 }
 
+// attemptEvent is what the retry loop knows about one attempt beyond the
+// outcome: when it began, which sustained pass it ran in, the request id of a
+// success, and how many uploads of the same key it ran beside.
+type attemptEvent struct {
+	start     time.Time
+	iteration int
+	requestID string
+	inFlight  int
+	overlap   bool
+}
+
+// maxEventError bounds the error text on one event line.
+const maxEventError = 300
+
 // emit records one attempt on the event stream. A nil emitter is a no-op, so
 // the control plane and every existing caller pay nothing for this.
-func (c *Client) emit(op string, tgt target, status string, err error, d time.Duration, attempt int) {
+func (c *Client) emit(op string, tgt target, status string, err error, d time.Duration, attempt int, at attemptEvent) {
 	if c.events == nil {
 		return
 	}
 	ev := Event{
+		Start:     at.start,
 		Bucket:    tgt.bucket,
 		Key:       tgt.key,
 		Op:        op,
 		Status:    status,
 		LatencyMs: float64(d) / float64(time.Millisecond),
 		Attempt:   attempt,
+		RequestID: at.requestID,
+		Iteration: at.iteration,
+		InFlight:  at.inFlight,
+		Overlap:   at.overlap,
 	}
 	if err != nil {
 		ev.Code = apiCode(err)
 		ev.HTTP = httpStatus(err)
 		ev.RequestID = RequestID(err)
+		ev.Error = err.Error()
+		if len(ev.Error) > maxEventError {
+			ev.Error = ev.Error[:maxEventError]
+		}
 	}
 	c.events.Emit(ev)
 }

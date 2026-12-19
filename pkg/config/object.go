@@ -78,6 +78,10 @@ type Object struct {
 	// Events records every attempted S3 call as one line of NDJSON on the
 	// worker's stdout, collected into the results directory.
 	Events bool `yaml:"events,omitempty" json:"events,omitempty"`
+	// TrackInflight registers every upload so a second upload of a key
+	// already being written is flagged on the event stream and counted in
+	// the result. It only observes: uploads are never serialised.
+	TrackInflight bool `yaml:"track_inflight,omitempty" json:"track_inflight,omitempty"`
 	// EventSampleRate records 1 in N successful operations. Errors and
 	// retries are always recorded. Zero or one records everything.
 	EventSampleRate int `yaml:"event_sample_rate,omitempty" json:"event_sample_rate,omitempty"`
