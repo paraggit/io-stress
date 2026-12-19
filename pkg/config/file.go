@@ -25,7 +25,7 @@ func Load(path string) (*Config, error) {
 
 func decodeConfig(path string, data []byte) (*Config, error) {
 	ext := strings.ToLower(filepath.Ext(path))
-	unmarshal := func(dst *Config) error {
+	unmarshal := func(dst any) error {
 		switch ext {
 		case ".yaml", ".yml":
 			if err := yaml.Unmarshal(data, dst); err != nil {
@@ -57,6 +57,16 @@ func decodeConfig(path string, data []byte) (*Config, error) {
 		}
 		cfg = base
 	}
+	// A namespace written in the file is explicit and never gets the run id.
+	var probe struct {
+		Cluster struct {
+			Namespace string `yaml:"namespace" json:"namespace"`
+		} `yaml:"cluster" json:"cluster"`
+	}
+	if err := unmarshal(&probe); err != nil {
+		return nil, err
+	}
+	cfg.Cluster.NamespaceExplicit = probe.Cluster.Namespace != ""
 	return cfg, nil
 }
 

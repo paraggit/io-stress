@@ -19,6 +19,8 @@ func usedRunOptions(cfg *config.Config, configPath, recipe string) report.UsedOp
 		RBDNumPVC:            cfg.Cluster.RBD.NumPVC,
 		CephFSNumPVC:         cfg.Cluster.CephFS.NumPVC,
 		Namespace:            cfg.Cluster.Namespace,
+		RunID:                cfg.Cluster.RunID,
+		InitialCleanup:       cfg.Cluster.InitialCleanup,
 		RBDStorageClass:      cfg.Cluster.RBD.StorageClass,
 		CephFSStorageClass:   cfg.Cluster.CephFS.StorageClass,
 		PVCSize:              cfg.Cluster.PVCSize,

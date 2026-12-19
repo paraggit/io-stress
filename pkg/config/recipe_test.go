@@ -23,7 +23,7 @@ func TestRecipesCoverNamedRuns(t *testing.T) {
 	if smoke.RBDNumPVC != 1 || smoke.CephFSNumPVC != 0 || smoke.Runtime != 30 || !smoke.SkipLifecycle || smoke.WriteVerify {
 		t.Fatalf("smoke = %+v", smoke)
 	}
-	if !smoke.DeletesNamespace || smoke.Namespace != "odf-io-stress" {
+	if smoke.DeletesNamespace || smoke.Namespace != "odf-io-stress" {
 		t.Fatalf("smoke namespace = %+v", smoke)
 	}
 	wantArgv := []string{"odf-io-stress", "run", "fio", "--recipe", "smoke", "--results-dir", "results/smoke"}

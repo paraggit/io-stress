@@ -107,7 +107,7 @@ func describeRecipe(cfg *Config, name string) Recipe {
 		AppType:          append([]string(nil), cfg.Cluster.AppTypes...),
 		SkipLifecycle:    cfg.Cluster.SkipLifecycle,
 		WriteVerify:      cfg.Cluster.WriteVerify,
-		DeletesNamespace: true,
+		DeletesNamespace: false,
 		Namespace:        cfg.Cluster.Namespace,
 		DurationSeconds:  EstimateDuration(cfg),
 	}

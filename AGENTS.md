@@ -24,7 +24,8 @@ After a run, `summary.json` field `options` is the effective set that was used. 
 - --sequential sets parallel FIO off. --sequential=false turns parallel back on.
 - --app-type is a comma-separated list of tools.fio.app_suites profiles. Built-ins are nfs, vm, database, messaging, and ai. The selected suites run on every PVC; standard suites and CephFS RWX are skipped.
 - --write-verify runs one sequential write that crc32c-verifies each block and skips lifecycle. --setup-only creates PVCs and pods, then exits without FIO. If both are set, setup-only wins and also sets --no-cleanup.
-- Every run deletes and recreates --namespace (default odf-io-stress) at the start. --no-cleanup skips cleanup on exit and does not stop that reset.
+- A run does not clean up before it starts. Pass --initial-cleanup to delete and recreate the namespace first. --no-cleanup skips cleanup on exit.
+- Every run gets a run id: --run-id, or a random 8 hex characters. It is appended to the resource prefix (PVCs, pods, snapshots, clones, worker pods), to object bucket and OBC names, to the results directory, and to the result files (report-<run-id>.json, summary-<run-id>.json). It is also appended to the namespace, unless --namespace is set. summary.json fields runId and options.run-id carry it.
 - --dry-run prints YAML manifests on stdout and does not write summary.json.
 - --results-dir empty means results/<timestamp>. Pass it so the output path is known before the run.
 - --kubeconfig empty uses KUBECONFIG or ~/.kube/config.
@@ -32,7 +33,7 @@ After a run, `summary.json` field `options` is the effective set that was used. 
 - --format is the FIO output format: json or normal.
 - tools.vdbench and tools.smallfiles in a config file are ignored.
 - generate-config writes a sample config. -o - writes it to stdout. --force overwrites an existing file. It does not run a workload.
-- run fio runs the FIO suite. run object runs only the object workload: it sets RBD and CephFS PVC counts to 0, skips FIO stress and lifecycle, and is the only case where zero PVCs is valid. The backend word on run object is noobaa or rgw and defaults to noobaa when omitted. run fio --object runs the object workload in the same namespace as FIO, and --object-backend on that command selects noobaa or rgw. A bare run with no workload name still runs FIO, and --object / --object-only on a bare run still select the object workload. On run object, --object-backend must match the backend word when both are set. --object-resume requires an object-only run and --object-seed and does not delete the namespace. --object-profile (smoke, standard, scale, large) applies before other explicit object flags. delete_mode both empties even-ordinal buckets and deletes odd-ordinal OBCs while they are still full; a single bucket uses obc-only. S3 calls run only in worker pods. A capability probe answer of NotImplemented, MethodNotAllowed, AccessDenied, HTTP 403, HTTP 405, or HTTP 501 skips that capability instead of failing the run. rgw discovers the StorageClass whose provisioner is openshift-storage.ceph.rook.io/bucket unless --object-storage-class is set; --object-provisioning=s3 is rejected for rgw; --object-obc-delete-timeout defaults to 10m.
+- run fio runs the FIO suite. run object runs only the object workload: it sets RBD and CephFS PVC counts to 0, skips FIO stress and lifecycle, and is the only case where zero PVCs is valid. The backend word on run object is noobaa or rgw and defaults to noobaa when omitted. run fio --object runs the object workload in the same namespace as FIO, and --object-backend on that command selects noobaa or rgw. A bare run with no workload name still runs FIO, and --object / --object-only on a bare run still select the object workload. On run object, --object-backend must match the backend word when both are set. --object-resume requires an object-only run, --object-seed, and the --run-id of the run being resumed, and does not delete the namespace. --object-profile (smoke, standard, scale, large) applies before other explicit object flags. delete_mode both empties even-ordinal buckets and deletes odd-ordinal OBCs while they are still full; a single bucket uses obc-only. S3 calls run only in worker pods. A capability probe answer of NotImplemented, MethodNotAllowed, AccessDenied, HTTP 403, HTTP 405, or HTTP 501 skips that capability instead of failing the run. rgw discovers the StorageClass whose provisioner is openshift-storage.ceph.rook.io/bucket unless --object-storage-class is set; --object-provisioning=s3 is rejected for rgw; --object-obc-delete-timeout defaults to 10m.
 
 ## run options
 
@@ -44,7 +45,9 @@ After a run, `summary.json` field `options` is the effective set that was used. 
 | `-n, --num-pvc` | `4` | Set both RBD and CephFS PVC counts |
 | `--rbd-num-pvc` | `4` | RBD PVC/pod pairs. Alone, CephFS becomes 0 |
 | `--cephfs-num-pvc` | `4` | CephFS PVC/pod pairs. Alone, RBD becomes 0 |
-| `-N, --namespace` | `odf-io-stress` | Namespace created and deleted for the run |
+| `-N, --namespace` | `odf-io-stress` | Namespace created and deleted for the run. When not set, the run id is appended (`odf-io-stress-<run-id>`) |
+| `--run-id` | random 8 hex | Run id appended to resource names, the namespace (unless `--namespace` is set), the results directory, and the result files |
+| `--initial-cleanup` | `false` | Delete and recreate the namespace before the run starts |
 | `--rbd-storage-class` | `ocs-storagecluster-ceph-rbd` | RBD StorageClass |
 | `--cephfs-storage-class` | `ocs-storagecluster-cephfs` | CephFS StorageClass |
 | `--pvc-size` | `10Gi` | PVC size |
@@ -55,7 +58,7 @@ After a run, `summary.json` field `options` is the effective set that was used. 
 | `--fio-size` | `1G` | FIO file or device size |
 | `--seed-size` | `512m` | Block integrity seed/verify extent |
 | `-p, --prefix` | `odf-io` | Resource name prefix |
-| `--results-dir` | `results/<timestamp>` | Directory for `report.json` and `summary.json` |
+| `--results-dir` | `results/<timestamp>` | Directory for `report-<run-id>.json` and `summary-<run-id>.json`; the run id is appended to the directory name |
 | `-t, --timeout` | `5m` | Wait for PVC/pod readiness. Also the RBD clone/restore wait |
 | `--clone-timeout` | `20m` | CephFS clone/restore Bound wait |
 | `-f, --format` | `json` | FIO output format: `json` or `normal` |
@@ -91,7 +94,7 @@ After a run, `summary.json` field `options` is the effective set that was used. 
 | `--object-obc-delete-timeout` | `10m` | Wait for ObjectBucketClaim deletion |
 | `--object-provisioning` | `obc` | Bucket provisioning: `obc` or `s3` |
 | `--object-seed` | empty | Hex seed; reproduces a prior object run |
-| `--object-resume` | `false` | Reuse buckets from `--object-seed`. Requires an object-only run (`run object` or `--object-only`) and does not delete the namespace |
+| `--object-resume` | `false` | Reuse buckets from `--object-seed`. Requires an object-only run (`run object` or `--object-only`) and the `--run-id` of the run being resumed. Does not delete the namespace |
 | `--object-insecure-tls` | `false` | Skip S3 TLS verification (logged) |
 | `--object-force` | `false` | Run the object workload even when the capacity preflight fails |
 | `--object-duration` | `0s` | Hold the write and read phases under load for this long; `0` walks the objects once. Must be less than `--object-phase-timeout`. Verify and delete never sustain, so the run still ends with one quiescent verification |
@@ -100,7 +103,7 @@ After a run, `summary.json` field `options` is the effective set that was used. 
 
 ## Recipes
 
-`odf-io-stress options` prints `recipes[]` with `argv`, PVC counts, `deletesNamespace`, and `durationSeconds`. Every recipe deletes and recreates namespace `odf-io-stress` at the start. `durationSeconds` is a rough wall-clock budget: pods run together, jobs on one pod run one after another.
+`odf-io-stress options` prints `recipes[]` with `argv`, PVC counts, `deletesNamespace`, and `durationSeconds`. No recipe cleans up before it starts; add `--initial-cleanup` for that. The default namespace gets the run id appended. `durationSeconds` is a rough wall-clock budget: pods run together, jobs on one pod run one after another.
 
 | Recipe | Run |
 |--------|-----|

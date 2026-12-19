@@ -72,7 +72,7 @@ metadata:
 	}
 	var creds []k8s.CredMount
 	for ordinal := 0; ordinal < obj.Buckets; ordinal++ {
-		name := objstore.BucketName(obj.KeyPrefix, seed, ordinal)
+		name := bucketName(cfg, seed, ordinal)
 		if obj.Provisioning == "obc" {
 			// StorageClass is the class ResolveObjectBackend wrote back.
 			// BucketClass is empty for RGW, so BuildOBC omits additionalConfig.

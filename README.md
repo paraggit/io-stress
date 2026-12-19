@@ -275,7 +275,9 @@ Each suite entry is a pattern with `name`, optional `category`/`size`/`runtime`,
 | `-n, --num-pvc` | `4` | Set both RBD and CephFS PVC/pod counts |
 | `--rbd-num-pvc` | `4` | RBD PVC/pod pairs. If set alone (without `--cephfs-num-pvc` / `-n`), CephFS is set to `0` |
 | `--cephfs-num-pvc` | `4` | CephFS PVC/pod pairs. If set alone (without `--rbd-num-pvc` / `-n`), RBD is set to `0` |
-| `-N, --namespace` | `odf-io-stress` | Kubernetes namespace |
+| `-N, --namespace` | `odf-io-stress` | Kubernetes namespace. When not set, the run id is appended (`odf-io-stress-<run-id>`) |
+| `--run-id` | random 8 hex | Run id appended to resource names, the namespace (unless `--namespace` is set), the results directory, and the result files |
+| `--initial-cleanup` | `false` | Delete and recreate the namespace before the run starts |
 | `--rbd-storage-class` | `ocs-storagecluster-ceph-rbd` | RBD StorageClass |
 | `--cephfs-storage-class` | `ocs-storagecluster-cephfs` | CephFS StorageClass |
 | `--pvc-size` | `10Gi` | PVC size |
@@ -286,7 +288,7 @@ Each suite entry is a pattern with `name`, optional `category`/`size`/`runtime`,
 | `--fio-size` | `1G` | FIO file/device size |
 | `--seed-size` | `512m` | Block integrity seed/verify extent (sequential, not time-based) |
 | `-p, --prefix` | `odf-io` | Resource name prefix |
-| `--results-dir` | `results/<timestamp>` | Directory for `report.json` and `summary.json` |
+| `--results-dir` | `results/<timestamp>` | Directory for `report-<run-id>.json` and `summary-<run-id>.json`; the run id is appended to the directory name |
 | `-t, --timeout` | `5m` | Wait timeout for PVC/pod readiness |
 | `--clone-timeout` | `20m` | Bound wait for clone/restore PVCs on CephFS (RBD uses `--timeout`) |
 | `-f, --format` | `json` | FIO output format (`json`, `normal`) |
@@ -324,7 +326,7 @@ Each suite entry is a pattern with `name`, optional `category`/`size`/`runtime`,
 | `--object-obc-delete-timeout` | `10m` | Wait for ObjectBucketClaim deletion |
 | `--object-provisioning` | `obc` | `obc` or `s3` (direct `CreateBucket` with the `noobaa-admin` secret; rejected for `rgw`) |
 | `--object-seed` | random | 64 hex characters. Reproduces bucket names and object bytes |
-| `--object-resume` | `false` | Reuse buckets from `--object-seed`. Requires an object-only run (`run object` or `--object-only`) and does not delete the namespace |
+| `--object-resume` | `false` | Reuse buckets from `--object-seed`. Requires an object-only run (`run object` or `--object-only`) and the `--run-id` of the run being resumed. Does not delete the namespace |
 | `--object-insecure-tls` | `false` | Skip S3 TLS verification. Logged on the control plane and in the worker |
 | `--object-force` | `false` | Start the write phase even when the capacity preflight fails |
 | `--object-duration` | `0s` | Hold the write and read phases under load for this long. `0` walks the objects once. Must be less than `--object-phase-timeout` |
@@ -501,7 +503,7 @@ A run that never sets `--object-duration` or `--object-events` behaves exactly a
   --object-image quay.io/my-org/odf-io-stress:dev
 ```
 
-A phase list that omits `create` has to be a resume (`run object --object-resume --object-seed`, or `--object-resume --object-only --object-seed` on a bare `run`). Otherwise the namespace reset would delete the buckets the later phases need. `--object-resume` also skips deleting the namespace at the end. `--no-cleanup` on the first run is what leaves the buckets in place.
+A phase list that omits `create` has to be a resume (`run object --object-resume --object-seed`, or `--object-resume --object-only --object-seed` on a bare `run`). Otherwise a run with `--initial-cleanup` would delete the buckets the later phases need. Pass the same `--run-id` as the run you resume. `--object-resume` also skips deleting the namespace at the end. `--no-cleanup` on the first run is what leaves the buckets in place.
 
 `--setup-only` still wins when both are set: the command provisions (nothing, on an object-only run) and exits before the object phases.
 
@@ -666,7 +668,7 @@ There are two integrity paths. `--write-verify` writes and checks crc32c in the 
 
 ### Setup-only mode (`--setup-only`)
 
-`--setup-only` / `cluster.setup_only` creates the namespace, PVCs, and FIO pods, waits until they are Bound/Ready, then exits. FIO, lifecycle, and phase-3 verify are not run. Cleanup is skipped (`--no-cleanup`) so the resources stay in the cluster (for example a manual `fio` exec). Each new `run` still resets the namespace.
+`--setup-only` / `cluster.setup_only` creates the namespace, PVCs, and FIO pods, waits until they are Bound/Ready, then exits. FIO, lifecycle, and phase-3 verify are not run. Cleanup is skipped (`--no-cleanup`) so the resources stay in the cluster (for example a manual `fio` exec). A new `run` gets its own run id and namespace unless `--namespace` is set; pass `--initial-cleanup` to reset the namespace first.
 
 ```bash
 ./odf-io-stress run fio --setup-only --num-pvc 4

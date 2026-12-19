@@ -33,7 +33,7 @@ func TestOptionsCommandMatchesFlagsAndGuide(t *testing.T) {
 	}
 	for i, name := range wantRecipes {
 		r := doc.Recipes[i]
-		if r.Name != name || len(r.Argv) == 0 || r.DurationSeconds <= 0 || !r.DeletesNamespace {
+		if r.Name != name || len(r.Argv) == 0 || r.DurationSeconds <= 0 || r.DeletesNamespace {
 			t.Fatalf("recipe[%d] = %+v", i, r)
 		}
 	}

@@ -187,6 +187,9 @@ func validateObject(cfg *Config) error {
 		if strings.TrimSpace(o.Seed) == "" {
 			return fmt.Errorf("--object-resume requires --object-seed")
 		}
+		if cfg.Cluster.RunID == "" {
+			return fmt.Errorf("--object-resume requires --run-id of the run being resumed")
+		}
 	}
 	if !o.Enabled {
 		return nil

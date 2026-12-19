@@ -121,6 +121,7 @@ func (s *Summary) OmitVolumePhases() {
 }
 
 type RunReport struct {
+	RunID     string      `json:"runId,omitempty"`
 	StartTime time.Time   `json:"startTime"`
 	EndTime   time.Time   `json:"endTime"`
 	Results   []JobResult `json:"results"`

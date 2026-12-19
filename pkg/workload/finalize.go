@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"path/filepath"
 	"time"
 
 	"github.com/red-hat-storage/odf-io-stress/pkg/report"
@@ -101,6 +102,7 @@ func finalize(w io.Writer, dir string, results []report.JobResult, runErr error,
 			start = end
 		}
 		rpt := &report.RunReport{
+			RunID:     opts.options.RunID,
 			StartTime: start,
 			EndTime:   end,
 			Results:   results,
@@ -114,6 +116,10 @@ func finalize(w io.Writer, dir string, results []report.JobResult, runErr error,
 	}
 
 	agent := report.BuildAgentSummary(code, dir, results, runErr, reportWritten)
+	agent.RunID = opts.options.RunID
+	if agent.Report != "" {
+		agent.Report = filepath.Join(dir, report.ReportFileName(agent.RunID))
+	}
 	if opts.options.ObjectOnly {
 		agent.Summary.OmitVolumePhases()
 	}
