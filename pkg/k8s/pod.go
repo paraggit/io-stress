@@ -108,6 +108,7 @@ func applyRestrictedSecurityContext(pod *corev1.Pod) {
 func CreatePod(ctx context.Context, c *Client, spec PodSpec) error {
 	pod := buildPod(spec)
 
+	c.snaps.invalidate(spec.Namespace)
 	_, err := c.Clientset.CoreV1().Pods(spec.Namespace).Create(ctx, pod, metav1.CreateOptions{})
 	if apierrors.IsAlreadyExists(err) {
 		// Replace stale pods (e.g. RestartPolicy=Never after OOMKill).
@@ -117,6 +118,7 @@ func CreatePod(ctx context.Context, c *Client, spec PodSpec) error {
 		if waitErr := WaitPodDeleted(ctx, c, spec.Namespace, spec.Name, 2*time.Minute); waitErr != nil {
 			return fmt.Errorf("replace pod %s: %w", spec.Name, waitErr)
 		}
+		c.snaps.invalidate(spec.Namespace)
 		_, err = c.Clientset.CoreV1().Pods(spec.Namespace).Create(ctx, pod, metav1.CreateOptions{})
 	}
 	if err != nil {
@@ -132,16 +134,19 @@ func WaitPodReady(ctx context.Context, c *Client, namespace, name string, timeou
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	// Poll with Get. A per-pod Watch is closed by the apiserver once many
-	// pods are created together, which looks like the pod never became Ready.
+	// Poll rather than Watch. A per-pod Watch is closed by the apiserver once
+	// many pods are created together, which looks like the pod never became
+	// Ready. The poll reads a LIST shared by every pod in the namespace, so
+	// the request rate does not grow with the pod count.
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 
+	var tol pollTolerance
 	ready, err := podIsReady(ctx, c, namespace, name)
-	if ready || err != nil {
-		if ready {
-			return nil
-		}
+	if ready {
+		return nil
+	}
+	if err != nil && !tol.absorb(ctx, err) {
 		return err
 	}
 	for {
@@ -156,18 +161,23 @@ func WaitPodReady(ctx context.Context, c *Client, namespace, name string, timeou
 			if ready {
 				return nil
 			}
-			if err != nil {
-				if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-					return fmt.Errorf("pod %s did not become Ready within %v", name, timeout)
-				}
-				return err
+			if err == nil {
+				tol.ok()
+				continue
 			}
+			if tol.absorb(ctx, err) {
+				continue
+			}
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return fmt.Errorf("pod %s did not become Ready within %v", name, timeout)
+			}
+			return err
 		}
 	}
 }
 
 func podIsReady(ctx context.Context, c *Client, namespace, name string) (bool, error) {
-	pod, err := c.Clientset.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
+	pod, err := c.GetPodPolled(ctx, namespace, name)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return false, nil
@@ -190,6 +200,7 @@ func podIsReady(ctx context.Context, c *Client, namespace, name string) (bool, e
 
 // DeletePod issues a force delete and returns once the API accepts it (does not wait).
 func DeletePod(ctx context.Context, c *Client, namespace, name string) error {
+	defer c.snaps.invalidate(namespace)
 	gracePeriod := int64(0)
 	err := c.Clientset.CoreV1().Pods(namespace).Delete(ctx, name, metav1.DeleteOptions{
 		GracePeriodSeconds: &gracePeriod,
