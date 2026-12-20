@@ -514,6 +514,8 @@ func addRunFlags(fs *pflag.FlagSet, mode runFlagMode) {
 	fs.Int("object-count", obj.ObjectsPerBucket, "Objects per bucket")
 	fs.String("object-size-mix", config.FormatSizeMix(obj.SizeMix), "Weighted object sizes, for example 4KB:60,1MB:30,16MB:10")
 	fs.Int("object-workers", obj.Workers, "Worker pods per object phase")
+	fs.Int("object-concurrency", obj.WorkerConcurrency, "Concurrent S3 operations inside each worker pod")
+	fs.Bool("object-track-inflight", obj.TrackInflight, "Flag and count uploads that overlap another upload of the same key; never serialises uploads")
 	fs.String("object-key-layout", obj.KeyLayout, "Object key layout: hashed, flat, or deep")
 	fs.String("object-verify", obj.VerifyMode, "Object verify mode: full, etag, or sample")
 	fs.Int("object-versioned", obj.VersionedBuckets, "How many buckets have versioning enabled")

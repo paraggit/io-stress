@@ -11,6 +11,7 @@ import (
 )
 
 func EnsureNamespace(ctx context.Context, c *Client, namespace string) error {
+	defer c.snaps.invalidate(namespace)
 	_, err := c.Clientset.CoreV1().Namespaces().Get(ctx, namespace, metav1.GetOptions{})
 	if err == nil {
 		return nil
@@ -29,6 +30,7 @@ func EnsureNamespace(ctx context.Context, c *Client, namespace string) error {
 }
 
 func DeleteNamespace(ctx context.Context, c *Client, namespace string) error {
+	defer c.snaps.invalidate(namespace)
 	err := c.Clientset.CoreV1().Namespaces().Delete(ctx, namespace, metav1.DeleteOptions{})
 	if err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("delete namespace %s: %w", namespace, err)
@@ -38,6 +40,7 @@ func DeleteNamespace(ctx context.Context, c *Client, namespace string) error {
 
 // WaitNamespaceDeleted blocks until the namespace is fully gone or timeout.
 func WaitNamespaceDeleted(ctx context.Context, c *Client, namespace string, timeout time.Duration) error {
+	defer c.snaps.invalidate(namespace)
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 

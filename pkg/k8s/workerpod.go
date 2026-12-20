@@ -145,6 +145,7 @@ func quantityList(cpu, mem string) corev1.ResourceList {
 // CreateWorkerPod creates a run-to-completion worker, replacing a finished pod of the same name.
 func CreateWorkerPod(ctx context.Context, c *Client, spec WorkerPodSpec) error {
 	pod := BuildWorkerPod(spec)
+	c.snaps.invalidate(spec.Namespace)
 	_, err := c.Clientset.CoreV1().Pods(spec.Namespace).Create(ctx, pod, metav1.CreateOptions{})
 	if err == nil {
 		return nil
@@ -156,6 +157,7 @@ func CreateWorkerPod(ctx context.Context, c *Client, spec WorkerPodSpec) error {
 		if waitErr := WaitPodDeleted(ctx, c, spec.Namespace, spec.Name, 2*time.Minute); waitErr != nil {
 			return waitErr
 		}
+		c.snaps.invalidate(spec.Namespace)
 		_, err = c.Clientset.CoreV1().Pods(spec.Namespace).Create(ctx, pod, metav1.CreateOptions{})
 	}
 	if err != nil {
@@ -173,17 +175,24 @@ func WaitPodFinished(ctx context.Context, c *Client, namespace, name string, tim
 	defer cancel()
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
+	var tol pollTolerance
+	var pod *corev1.Pod
 	for {
-		pod, err := c.Clientset.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil, fmt.Errorf("pod %s did not finish within %s: %w", name, timeout, ctx.Err())
+		got, err := c.GetPodPolled(ctx, namespace, name)
+		switch {
+		case err == nil:
+			tol.ok()
+			pod = got
+			switch pod.Status.Phase {
+			case corev1.PodSucceeded, corev1.PodFailed:
+				return pod, nil
 			}
+		case ctx.Err() != nil:
+			return nil, fmt.Errorf("pod %s did not finish within %s: %w", name, timeout, ctx.Err())
+		case tol.absorb(ctx, err):
+			// A transient API failure; poll again on the next tick.
+		default:
 			return nil, err
-		}
-		switch pod.Status.Phase {
-		case corev1.PodSucceeded, corev1.PodFailed:
-			return pod, nil
 		}
 		select {
 		case <-ctx.Done():

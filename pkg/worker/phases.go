@@ -560,6 +560,10 @@ func (a *acc) walk(fn func(context.Context, uint64) error) error {
 	sem := make(chan struct{}, conc)
 	var wg sync.WaitGroup
 	var first atomic.Value
+	walkCtx := a.ctx
+	if a.iteration > 0 {
+		walkCtx = objstore.WithIteration(a.ctx, a.iteration)
+	}
 loop:
 	for i := start; i < end; i++ {
 		select {
@@ -571,7 +575,7 @@ loop:
 		go func(i uint64) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			if err := fn(a.ctx, i); err != nil && first.Load() == nil {
+			if err := fn(walkCtx, i); err != nil && first.Load() == nil {
 				first.Store(err)
 			}
 		}(i)

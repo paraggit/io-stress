@@ -13,6 +13,26 @@ type Client struct {
 	Clientset  kubernetes.Interface
 	Dynamic    dynamic.Interface
 	RestConfig *rest.Config
+
+	snaps podSnapshots
+}
+
+// Client-side rate limits. client-go defaults to 5 QPS and a burst of 10,
+// which a run with a dozen worker pods exceeds on pod polling and log reads
+// alone, so requests queue for seconds ("client-side throttling"). A kubeconfig
+// that sets neither keeps these; they only fill in a zero.
+const (
+	defaultQPS   = 50
+	defaultBurst = 100
+)
+
+func applyRateLimits(cfg *rest.Config) {
+	if cfg.QPS == 0 {
+		cfg.QPS = defaultQPS
+	}
+	if cfg.Burst == 0 {
+		cfg.Burst = defaultBurst
+	}
 }
 
 // NewClient builds a Kubernetes client. When kubeconfigPath is empty, the
@@ -29,6 +49,8 @@ func NewClient(kubeconfigPath string) (*Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load kubeconfig: %w", err)
 	}
+
+	applyRateLimits(cfg)
 
 	clientset, err := kubernetes.NewForConfig(cfg)
 	if err != nil {

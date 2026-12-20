@@ -197,6 +197,12 @@ func ApplyChangedFlags(fs *pflag.FlagSet, cfg *Config) error {
 	get("object-workers", func() {
 		cfg.Tools.Object.Workers, err = fs.GetInt("object-workers")
 	})
+	get("object-concurrency", func() {
+		cfg.Tools.Object.WorkerConcurrency, err = fs.GetInt("object-concurrency")
+	})
+	get("object-track-inflight", func() {
+		cfg.Tools.Object.TrackInflight, err = fs.GetBool("object-track-inflight")
+	})
 	get("object-key-layout", func() {
 		cfg.Tools.Object.KeyLayout, err = fs.GetString("object-key-layout")
 	})

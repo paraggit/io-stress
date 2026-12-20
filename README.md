@@ -330,6 +330,8 @@ Each suite entry is a pattern with `name`, optional `category`/`size`/`runtime`,
 | `--object-insecure-tls` | `false` | Skip S3 TLS verification. Logged on the control plane and in the worker |
 | `--object-force` | `false` | Start the write phase even when the capacity preflight fails |
 | `--object-duration` | `0s` | Hold the write and read phases under load for this long. `0` walks the objects once. Must be less than `--object-phase-timeout` |
+| `--object-concurrency` | `32` | Concurrent S3 operations inside each worker pod. The profile sets the default |
+| `--object-track-inflight` | `false` | Flag and count uploads that overlap another upload of the same key. Observes only; never serialises uploads |
 | `--object-events` | `false` | Record every S3 call as NDJSON under `<results-dir>/object-events/` |
 | `--object-event-sample` | `0` | Record 1 in N successful S3 calls. Errors and retries are always recorded |
 
@@ -376,6 +378,34 @@ jq -r 'select(.status=="retry") | .ts[0:16]' \
 ```
 
 **Telling "never written" from "lost".** A verify pass sees only a bucket's final state, so a missing object is ambiguous: either a fault killed its write during the run, or NooBaa dropped an object it had already acknowledged. Only the second is a bug. The write phase therefore records the objects it knows it never wrote and passes them to verify as an exclusion list, so a missing object inside the list is reported as expected and a missing object outside it still fails the run. The list is kept as merged index ranges, so its size tracks the number of fault windows rather than the number of objects. It appears in the per-bucket results as `unwrittenRanges`, `unwrittenCount` and, on the verify side, `skippedUnwritten`.
+
+**Isolating NooBaa concurrency problems.** The workload's concurrency model is the thing under test, so none of the diagnostics below change it: keys stay deterministic, workers keep disjoint shards, buckets stay shared, and sustained mode still overwrites byte-identical objects. They only record what happened, so a failure can be placed on the server or on the harness.
+
+- **Run id.** Every event and per-bucket result carries `runId`, and the run id is already part of the namespace, bucket names and results directory, so two runs never share an object namespace. Pass `--run-id` to choose it.
+- **Concurrency matrix.** `--object-workers` sets the worker pods and `--object-concurrency` sets the concurrent S3 operations inside each one. Each result records `concurrency`, and `summary.json` records both under `options`.
+- **Per-attempt record.** Each event carries `start` and `ts`, so the attempt's window is known, plus `attempt`, `requestId` (on success as well as failure), the S3 error text in `error`, and `iteration`, the sustained pass the call belongs to (1 is the first walk of the shard).
+- **Same-key overlap.** `--object-track-inflight` registers every upload. When a key is already being uploaded, both uploads get `overlap: true` and an `inFlight` count on their events, the first few are logged, and the result's `concurrentSameKey` counts them. Uploads are never delayed. `concurrentSameKey: 0` means the harness never collided with itself, which points a failure at the server.
+- **Failures by operation.** Results carry `s3OpErrors` and `s3OpRetries` keyed `<op>/<code>`, such as `PutObject/InternalError`, and the run summary prints the top few.
+
+```bash
+# The four matrix cells; compare the same workload at each
+./odf-io-stress run object noobaa --object-duration 10m --object-events --object-track-inflight \
+  --object-workers 1 --object-concurrency 1  --results-dir results/w1-c1
+./odf-io-stress run object noobaa --object-duration 10m --object-events --object-track-inflight \
+  --object-workers 4 --object-concurrency 1  --results-dir results/w4-c1
+./odf-io-stress run object noobaa --object-duration 10m --object-events --object-track-inflight \
+  --object-workers 1 --object-concurrency 10 --results-dir results/w1-c10
+./odf-io-stress run object noobaa --object-duration 10m --object-events --object-track-inflight \
+  --object-workers 4 --object-concurrency 10 --results-dir results/w4-c10
+
+# Uploads that failed, with the request id to look up in the NooBaa logs
+jq -r 'select(.op=="PutObject" and .status!="ok") | "\(.ts) it=\(.iteration) \(.key) \(.code) \(.requestId) \(.error)"' \
+  results/w4-c10/object-events/*.ndjson
+
+# Failures that happened while the same key was being uploaded twice
+jq -r 'select(.overlap==true and .status!="ok") | "\(.key) \(.status) \(.code)"' \
+  results/w4-c10/object-events/*.ndjson
+```
 
 A run that never sets `--object-duration` or `--object-events` behaves exactly as it did before: a single pass, no event stream, and an empty exclusion list.
 
