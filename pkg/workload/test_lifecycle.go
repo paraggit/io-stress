@@ -82,6 +82,10 @@ func RunTest(ctx context.Context, cfg *config.Config, testType, configPath strin
 		testErr = runCephFSRWXLifecycleTest(ctx, cfg, client, collector)
 	case "block-snap-clone-integrity":
 		testErr = runBlockSnapCloneIntegrityTest(ctx, cfg, client, collector)
+	case "block-snapshot-integrity":
+		testErr = runBlockSnapshotIntegrityTest(ctx, cfg, client, collector)
+	case "block-clone-integrity":
+		testErr = runBlockCloneIntegrityTest(ctx, cfg, client, collector)
 	default:
 		testErr = fmt.Errorf("unknown test type %q", testType)
 	}
@@ -2416,80 +2420,6 @@ func runBlockSnapCloneIntegrityTest(ctx context.Context, cfg *config.Config, cli
 		return err
 	}
 
-	// Shell script executed via "sh -c" to write 4 × 1 MiB marker regions at
-	// fixed block offsets on the raw block device, then print one line per region:
-	//   offset=<bytes> len=<bytes> sha256=<hex>
-	// and one final line:
-	//   full_device sha256=<hex>
-	//
-	// Offsets (in 1 MiB blocks): 64, 128, 256, 512 → bytes 67108864, 134217728,
-	// 268435456, 536870912.  Each region is filled with a distinct non-zero byte
-	// (0x44='D', 0x45='E', 0x46='F', 0x47='G') using "tr" so the data is
-	// deterministic and distinguishable from an all-zero corruption.
-	//
-	// The 1 MiB payload is first staged in a regular file and its size is checked,
-	// because a "dd" reading from a pipe can do a short read() and silently write
-	// only part of the block (observed: 1 KiB of marker data followed by zeros).
-	// All device I/O uses O_DIRECT so results do not depend on the page cache.
-	//
-	// Uses only: sh, head, tr, wc, dd, sha256sum — all present in the nginx:fio image.
-	const writeShell = `set -e
-DEV=/dev/rbdblock
-TMP=/tmp/bsci-blk
-# Write four 1-MiB regions: block offsets 64, 128, 256, 512
-for PAIR in "64:D" "128:E" "256:F" "512:G"; do
-	 BLK="${PAIR%%:*}"
-	 CHR="${PAIR##*:}"
-	 head -c 1048576 /dev/zero | tr '\0' "$CHR" > "$TMP"
-	 [ "$(wc -c < "$TMP")" -eq 1048576 ] || { echo "short payload for block $BLK" >&2; exit 1; }
-	 dd if="$TMP" of="$DEV" bs=1048576 seek="$BLK" count=1 oflag=direct conv=notrunc 2>/dev/null
-done
-rm -f "$TMP"
-sync
-# Read back each region and print sha256
-for PAIR in "64:67108864" "128:134217728" "256:268435456" "512:536870912"; do
-	 BLK="${PAIR%%:*}"
-	 OFF="${PAIR##*:}"
-	 SHA=$(dd if="$DEV" bs=1048576 skip="$BLK" count=1 iflag=direct 2>/dev/null | sha256sum | awk '{print $1}')
-	 echo "offset=${OFF} len=1048576 sha256=${SHA}"
-done
-# Full-device sha256
-FSHA=$(dd if="$DEV" bs=1048576 iflag=direct 2>/dev/null | sha256sum | awk '{print $1}')
-echo "full_device sha256=${FSHA}"
-`
-
-	// Shell verify template: the Go caller substitutes the 4 region sha256 hashes
-	// and the full-device sha256 as literal strings with %s.  The script reads back
-	// every region, computes sha256, and compares against the expected values.
-	// Exits 1 and prints a "MISMATCH" line on the first discrepancy.
-	const verifyShellTmpl = `set -e
-DEV=/dev/rbdblock
-FAILED=0
-check() {
-	 BLK="$1" OFF="$2" EXP="$3"
-	 GOT=$(dd if="$DEV" bs=1048576 skip="$BLK" count=1 iflag=direct 2>/dev/null | sha256sum | awk '{print $1}')
-	 if [ "$GOT" = "$EXP" ]; then
-	   echo "offset=${OFF} len=1048576 sha_match=true sha256=${GOT}"
-	 else
-	   echo "MISMATCH offset=${OFF} got=${GOT} expected=${EXP}"
-	   FAILED=1
-	 fi
-}
-check 64  67108864  %s
-check 128 134217728 %s
-check 256 268435456 %s
-check 512 536870912 %s
-FSHA=$(dd if="$DEV" bs=1048576 iflag=direct 2>/dev/null | sha256sum | awk '{print $1}')
-EXPFULL=%s
-if [ "$FSHA" = "$EXPFULL" ]; then
-	 echo "full_device sha_match=true sha256=${FSHA}"
-else
-	 echo "MISMATCH full_device got=${FSHA} expected=${EXPFULL}"
-	 FAILED=1
-fi
-[ "$FAILED" -eq 0 ]
-`
-
 	var firstErr error
 	var errMu sync.Mutex
 
@@ -2593,7 +2523,7 @@ fi
 				// ── 3. Write marker regions and record sha256 hashes ────────────
 				log.Printf("[Loop %d/Count %d] Writing marker regions on Block device in %s", loop, c, srcPodName)
 				stdout, stderr, exitCode, execErr := k8s.ExecInPod(ctx, client, ns, srcPodName, "fio",
-					[]string{"sh", "-c", writeShell})
+					[]string{"sh", "-c", bsciWriteShell})
 				if execErr != nil || exitCode != 0 {
 					errMsg := fmt.Sprintf("write script exit=%d stdout=%s stderr=%s err=%v", exitCode, stdout, stderr, execErr)
 					addResult(srcPodName, "bsci-write", "fail", errMsg)
@@ -2602,7 +2532,7 @@ fi
 				}
 				addResult(srcPodName, "bsci-write", "pass", "")
 				log.Printf("[Loop %d/Count %d] Write output:\n%s", loop, c, stdout)
-	
+
 				// Parse sha256 hashes from write output for later verification.
 				regionSHAs, fullSHA, parseErr := parseBlockIntegrityOutput(string(stdout))
 				if parseErr != nil {
@@ -2610,7 +2540,7 @@ fi
 					cleanup()
 					return fmt.Errorf("parse write output on %s: %w", srcPodName, parseErr)
 				}
-	
+
 				// ── 4. Delete source pod, then snapshot the PVC ─────────────────
 				log.Printf("[Loop %d/Count %d] Deleting source pod %s before snapshot", loop, c, srcPodName)
 				if err := k8s.DeletePod(ctx, client, ns, srcPodName); err != nil {
@@ -2711,9 +2641,9 @@ fi
 				}
 				addResult(snapCName, "snap-c-ready", "pass", "")
 				log.Printf("[Loop %d/Count %d] PASS second snapshot %s is ReadyToUse", loop, c, snapCName)
-	
+
 				// ── 7b. Force rbd flatten on the intermediate csi-snap-* image ────
-				// DFBUGS-13590: the defect requires the grandparent snapshot image to be
+				// The defect requires the grandparent snapshot image to be
 				// flattened while the restored clone (pod-c) still has the block device
 				// open via krbd.  After flatten the stale object-map cache in the kernel
 				// client causes all reads to return zeros.  We reproduce this by:
@@ -2750,13 +2680,13 @@ fi
 						log.Printf("[Loop %d/Count %d] PASS rbd flatten complete on %s", loop, c, flattenTarget)
 					}
 				}
-	
+
 				// ── 8. Verify data integrity on the clone (device still open) ────
 				// This is the critical check: on a buggy build the clone pod reads
 				// all zeros after the flatten because the krbd client's object-map
 				// cache was invalidated.  On a fixed build the data is intact.
 				log.Printf("[Loop %d/Count %d] Verifying marker regions on clone %s (post-flatten)", loop, c, clonePodName)
-				verifyScript := fmt.Sprintf(verifyShellTmpl,
+				verifyScript := fmt.Sprintf(bsciVerifyShellTmpl,
 					regionSHAs[0], regionSHAs[1], regionSHAs[2], regionSHAs[3], fullSHA)
 				vStdout, vStderr, vExit, vErr := k8s.ExecInPod(ctx, client, ns, clonePodName, "fio",
 					[]string{"sh", "-c", verifyScript})
@@ -2768,11 +2698,11 @@ fi
 					errMsg += "\n--- diagnostics ---\n" + diag
 					addResult(clonePodName, "bsci-verify", "fail", errMsg)
 					cleanup()
-					return fmt.Errorf("block integrity verify on clone %s failed (DFBUGS-13590 regression): %s", clonePodName, errMsg)
+					return fmt.Errorf("block integrity verify on clone %s failed (post-flatten regression): %s", clonePodName, errMsg)
 				}
 				addResult(clonePodName, "bsci-verify", "pass", "")
 				log.Printf("[Loop %d/Count %d] PASS data integrity verified on clone %s (post-flatten):\n%s", loop, c, clonePodName, vStdout)
-	
+
 				cleanup()
 				return nil
 			})
@@ -2790,6 +2720,83 @@ fi
 	log.Printf("═══ BLOCK SNAP-CLONE INTEGRITY TEST COMPLETE ═══")
 	return firstErr
 }
+
+// Shell script executed via "sh -c" to write 4 × 1 MiB marker regions at
+// fixed block offsets on the raw block device, then print one line per region:
+//
+//	offset=<bytes> len=<bytes> sha256=<hex>
+//
+// and one final line:
+//
+//	full_device sha256=<hex>
+//
+// Offsets (in 1 MiB blocks): 64, 128, 256, 512 → bytes 67108864, 134217728,
+// 268435456, 536870912.  Each region is filled with a distinct non-zero byte
+// (0x44='D', 0x45='E', 0x46='F', 0x47='G') using "tr" so the data is
+// deterministic and distinguishable from an all-zero corruption.
+//
+// The 1 MiB payload is first staged in a regular file and its size is checked,
+// because a "dd" reading from a pipe can do a short read() and silently write
+// only part of the block (observed: 1 KiB of marker data followed by zeros).
+// All device I/O uses O_DIRECT so results do not depend on the page cache.
+//
+// Uses only: sh, head, tr, wc, dd, sha256sum — all present in the nginx:fio image.
+const bsciWriteShell = `set -e
+DEV=/dev/rbdblock
+TMP=/tmp/bsci-blk
+# Write four 1-MiB regions: block offsets 64, 128, 256, 512
+for PAIR in "64:D" "128:E" "256:F" "512:G"; do
+	 BLK="${PAIR%%:*}"
+	 CHR="${PAIR##*:}"
+	 head -c 1048576 /dev/zero | tr '\0' "$CHR" > "$TMP"
+	 [ "$(wc -c < "$TMP")" -eq 1048576 ] || { echo "short payload for block $BLK" >&2; exit 1; }
+	 dd if="$TMP" of="$DEV" bs=1048576 seek="$BLK" count=1 oflag=direct conv=notrunc 2>/dev/null
+done
+rm -f "$TMP"
+sync
+# Read back each region and print sha256
+for PAIR in "64:67108864" "128:134217728" "256:268435456" "512:536870912"; do
+	 BLK="${PAIR%%:*}"
+	 OFF="${PAIR##*:}"
+	 SHA=$(dd if="$DEV" bs=1048576 skip="$BLK" count=1 iflag=direct 2>/dev/null | sha256sum | awk '{print $1}')
+	 echo "offset=${OFF} len=1048576 sha256=${SHA}"
+done
+# Full-device sha256
+FSHA=$(dd if="$DEV" bs=1048576 iflag=direct 2>/dev/null | sha256sum | awk '{print $1}')
+echo "full_device sha256=${FSHA}"
+`
+
+// Shell verify template: the Go caller substitutes the 4 region sha256 hashes
+// and the full-device sha256 as literal strings with %s.  The script reads back
+// every region, computes sha256, and compares against the expected values.
+// Exits 1 and prints a "MISMATCH" line on the first discrepancy.
+const bsciVerifyShellTmpl = `set -e
+DEV=/dev/rbdblock
+FAILED=0
+check() {
+	 BLK="$1" OFF="$2" EXP="$3"
+	 GOT=$(dd if="$DEV" bs=1048576 skip="$BLK" count=1 iflag=direct 2>/dev/null | sha256sum | awk '{print $1}')
+	 if [ "$GOT" = "$EXP" ]; then
+	   echo "offset=${OFF} len=1048576 sha_match=true sha256=${GOT}"
+	 else
+	   echo "MISMATCH offset=${OFF} got=${GOT} expected=${EXP}"
+	   FAILED=1
+	 fi
+}
+check 64  67108864  %s
+check 128 134217728 %s
+check 256 268435456 %s
+check 512 536870912 %s
+FSHA=$(dd if="$DEV" bs=1048576 iflag=direct 2>/dev/null | sha256sum | awk '{print $1}')
+EXPFULL=%s
+if [ "$FSHA" = "$EXPFULL" ]; then
+	 echo "full_device sha_match=true sha256=${FSHA}"
+else
+	 echo "MISMATCH full_device got=${FSHA} expected=${EXPFULL}"
+	 FAILED=1
+fi
+[ "$FAILED" -eq 0 ]
+`
 
 // bsciFailureDiagnostics gathers evidence after a clone verify failure so a
 // stale krbd cache (data returns after a remount) can be told apart from
@@ -2843,7 +2850,7 @@ func bsciFailureDiagnostics(ctx context.Context, cfg *config.Config, client *k8s
 	}
 	out, errOut, code, err := k8s.ExecInPod(ctx, client, ns, clonePod, "fio", []string{"sh", "-c", verifyScript})
 	if err == nil && code == 0 {
-		b.WriteString("[remount verify] PASS: data intact after remount => stale krbd state suspected (DFBUGS-13590)\n")
+		b.WriteString("[remount verify] PASS: data intact after remount => stale krbd state suspected\n")
 	} else {
 		fmt.Fprintf(&b, "[remount verify] FAIL: data still wrong after remount => data lost on image. exit=%d err=%v\n%s%s\n",
 			code, err, strings.TrimSpace(string(out)), strings.TrimSpace(string(errOut)))
@@ -2914,6 +2921,285 @@ func rbdPoolFromStorageClass(sc string) string {
 		return strings.TrimSuffix(sc, "-ceph-rbd") + "-cephblockpool"
 	}
 	return "ocs-storagecluster-cephblockpool"
+}
+
+// runBlockSnapshotIntegrityTest writes known byte-patterns on a raw Block PVC,
+// snapshots it, deletes the source PVC, restores a PVC from the snapshot and
+// verifies every region and the full-device SHA-256 on the restored volume.
+func runBlockSnapshotIntegrityTest(ctx context.Context, cfg *config.Config, client *k8s.Client, collector *report.Collector) error {
+	return runBlockCopyIntegrityTest(ctx, cfg, client, collector, "snapshot")
+}
+
+// runBlockCloneIntegrityTest writes known byte-patterns on a raw Block PVC,
+// creates a PVC-to-PVC clone, deletes the source PVC and verifies every region
+// and the full-device SHA-256 on the clone.
+func runBlockCloneIntegrityTest(ctx context.Context, cfg *config.Config, client *k8s.Client, collector *report.Collector) error {
+	return runBlockCopyIntegrityTest(ctx, cfg, client, collector, "clone")
+}
+
+// runBlockCopyIntegrityTest implements the block-snapshot-integrity (mode
+// "snapshot") and block-clone-integrity (mode "clone") tests.
+func runBlockCopyIntegrityTest(ctx context.Context, cfg *config.Config, client *k8s.Client, collector *report.Collector, mode string) error {
+	testName := "block-" + mode + "-integrity"
+	tag := "bsi"
+	if mode == "clone" {
+		tag = "bci"
+	}
+	log.Printf("═══ %s TEST: run-loop=%d, count=%d ═══", strings.ToUpper(testName), cfg.Cluster.RunLoop, cfg.Cluster.Count)
+
+	storageClass := cfg.Cluster.RBD.StorageClass
+	if storageClass == "" {
+		storageClass = "ocs-storagecluster-ceph-rbd"
+	}
+
+	snapClass := ""
+	if mode == "snapshot" {
+		snapClass = cfg.Cluster.SnapshotClass
+		if snapClass == "" {
+			detected, err := k8s.DetectSnapshotClass(ctx, client, "rbd.csi.ceph.com")
+			if err == nil && detected != "" {
+				snapClass = detected
+			} else {
+				detected, _ = k8s.DetectAnySnapshotClass(ctx, client)
+				snapClass = detected
+			}
+		}
+		if snapClass == "" {
+			err := fmt.Errorf("no VolumeSnapshotClass found for %s test", testName)
+			collector.Add(report.JobResult{
+				Pod:        tag + "-test",
+				Job:        "snapshot-class-detect",
+				Category:   "lifecycle",
+				Status:     "fail",
+				Error:      err.Error(),
+				Storage:    "rbd",
+				VolumeMode: "Block",
+			})
+			return err
+		}
+	}
+
+	var firstErr error
+	var errMu sync.Mutex
+
+	for loop := 1; loop <= cfg.Cluster.RunLoop; loop++ {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+
+		log.Printf("─── [Loop %d/%d] %s test ───", loop, cfg.Cluster.RunLoop, testName)
+
+		var eg errgroup.Group
+		for c := 1; c <= cfg.Cluster.Count; c++ {
+			c := c
+			eg.Go(func() error {
+				prefix := cfg.Cluster.Prefix
+				ns := cfg.Cluster.Namespace
+
+				srcPVCName := fmt.Sprintf("%s-%s-src-pvc-l%d-c%d", prefix, tag, loop, c)
+				srcPodName := fmt.Sprintf("%s-%s-src-pod-l%d-c%d", prefix, tag, loop, c)
+				snapObj := fmt.Sprintf("%s-%s-snap-l%d-c%d", prefix, tag, loop, c)
+				copyPVCName := fmt.Sprintf("%s-%s-%s-pvc-l%d-c%d", prefix, tag, mode, loop, c)
+				copyPodName := fmt.Sprintf("%s-%s-%s-pod-l%d-c%d", prefix, tag, mode, loop, c)
+
+				createdPods := []string{}
+				createdPVCs := []string{}
+				createdSnaps := []string{}
+
+				cleanup := func() {
+					if cfg.Cluster.NoCleanup {
+						return
+					}
+					for _, p := range createdPods {
+						_ = k8s.DeletePod(ctx, client, ns, p)
+					}
+					for _, pvc := range createdPVCs {
+						_ = k8s.DeletePVC(ctx, client, ns, pvc)
+					}
+					for _, s := range createdSnaps {
+						_ = k8s.DeleteSnapshot(ctx, client, ns, s)
+					}
+				}
+
+				addResult := func(pod, job, status, errMsg string) {
+					collector.Add(report.JobResult{
+						Pod:        pod,
+						Job:        job,
+						Category:   "lifecycle",
+						Status:     status,
+						Error:      errMsg,
+						Storage:    "rbd",
+						VolumeMode: "Block",
+					})
+				}
+
+				// fail records a failed step, cleans up and returns the error.
+				fail := func(pod, job string, err error) error {
+					addResult(pod, job, "fail", err.Error())
+					cleanup()
+					return err
+				}
+
+				// ── 1. Source Block PVC and pod ─────────────────────────────────
+				if err := k8s.CreatePVC(ctx, client, k8s.PVCSpec{
+					Name:         srcPVCName,
+					Namespace:    ns,
+					StorageClass: storageClass,
+					Size:         cfg.Cluster.PVCSize,
+					VolumeMode:   corev1.PersistentVolumeBlock,
+					AccessModes:  []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+					Labels:       map[string]string{"app": prefix, "role": tag + "-src", "loop": fmt.Sprintf("%d", loop), "count": fmt.Sprintf("%d", c)},
+				}); err != nil {
+					return fail(srcPodName, "src-pvc-create", err)
+				}
+				createdPVCs = append(createdPVCs, srcPVCName)
+
+				if err := k8s.WaitPVCBound(ctx, client, ns, srcPVCName, cfg.Cluster.WaitTimeout.Duration()); err != nil {
+					return fail(srcPodName, "src-pvc-bound", err)
+				}
+
+				if err := k8s.CreatePod(ctx, client, k8s.PodSpec{
+					Name:       srcPodName,
+					Namespace:  ns,
+					Image:      cfg.Tools.FIO.Image,
+					PVCName:    srcPVCName,
+					VolumeMode: corev1.PersistentVolumeBlock,
+					Labels:     map[string]string{"app": prefix, "role": tag + "-src"},
+					Privileged: true,
+				}); err != nil {
+					return fail(srcPodName, "src-pod-create", err)
+				}
+				createdPods = append(createdPods, srcPodName)
+
+				if err := k8s.WaitPodReady(ctx, client, ns, srcPodName, cfg.Cluster.WaitTimeout.Duration()); err != nil {
+					return fail(srcPodName, "src-pod-ready", err)
+				}
+
+				// ── 2. Write marker regions and record sha256 hashes ────────────
+				log.Printf("[Loop %d/Count %d] Writing marker regions on Block device in %s", loop, c, srcPodName)
+				stdout, stderr, exitCode, execErr := k8s.ExecInPod(ctx, client, ns, srcPodName, "fio",
+					[]string{"sh", "-c", bsciWriteShell})
+				if execErr != nil || exitCode != 0 {
+					errMsg := fmt.Sprintf("write script exit=%d stdout=%s stderr=%s err=%v", exitCode, stdout, stderr, execErr)
+					addResult(srcPodName, tag+"-write", "fail", errMsg)
+					cleanup()
+					return fmt.Errorf("block marker write on %s failed: %s", srcPodName, errMsg)
+				}
+				addResult(srcPodName, tag+"-write", "pass", "")
+
+				regionSHAs, fullSHA, parseErr := parseBlockIntegrityOutput(string(stdout))
+				if parseErr != nil {
+					return fail(srcPodName, tag+"-write-parse", fmt.Errorf("parse write output on %s: %w", srcPodName, parseErr))
+				}
+
+				// ── 3. Release the source device ────────────────────────────────
+				if err := k8s.DeletePod(ctx, client, ns, srcPodName); err != nil {
+					return fail(srcPodName, "src-pod-delete", err)
+				}
+				createdPods = createdPods[:len(createdPods)-1] // already deleted
+
+				// ── 4. Create the copy (snapshot restore or PVC clone) ──────────
+				copySpec := k8s.PVCSpec{
+					Name:         copyPVCName,
+					Namespace:    ns,
+					StorageClass: storageClass,
+					Size:         cfg.Cluster.PVCSize,
+					VolumeMode:   corev1.PersistentVolumeBlock,
+					AccessModes:  []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+					Labels:       map[string]string{"app": prefix, "role": tag + "-" + mode, "loop": fmt.Sprintf("%d", loop), "count": fmt.Sprintf("%d", c)},
+				}
+				if mode == "snapshot" {
+					log.Printf("[Loop %d/Count %d] Creating snapshot %s from %s", loop, c, snapObj, srcPVCName)
+					if err := k8s.CreateSnapshot(ctx, client, ns, snapObj, srcPVCName, snapClass); err != nil {
+						return fail(snapObj, "snap-create", err)
+					}
+					createdSnaps = append(createdSnaps, snapObj)
+
+					if err := k8s.WaitSnapshotReady(ctx, client, ns, snapObj, cfg.Cluster.ProvisionTimeout("rbd")); err != nil {
+						return fail(snapObj, "snap-ready", err)
+					}
+					addResult(snapObj, "snap-ready", "pass", "")
+
+					apiGroup := "snapshot.storage.k8s.io"
+					copySpec.DataSource = &corev1.TypedLocalObjectReference{
+						APIGroup: &apiGroup,
+						Kind:     "VolumeSnapshot",
+						Name:     snapObj,
+					}
+				} else {
+					copySpec.DataSource = &corev1.TypedLocalObjectReference{
+						Kind: "PersistentVolumeClaim",
+						Name: srcPVCName,
+					}
+				}
+
+				if err := k8s.CreatePVC(ctx, client, copySpec); err != nil {
+					return fail(copyPodName, mode+"-pvc-create", err)
+				}
+				createdPVCs = append(createdPVCs, copyPVCName)
+
+				if err := k8s.WaitPVCBoundProgress(ctx, client, ns, copyPVCName, cfg.Cluster.CloneTimeout.Duration()); err != nil {
+					return fail(copyPodName, mode+"-pvc-bound", err)
+				}
+				addResult(copyPodName, mode+"-pvc-bound", "pass", "")
+
+				// ── 5. Delete the source PVC so the copy is verified on its own ─
+				log.Printf("[Loop %d/Count %d] Deleting source PVC %s", loop, c, srcPVCName)
+				if err := k8s.DeletePVC(ctx, client, ns, srcPVCName); err != nil {
+					return fail(srcPVCName, "src-pvc-delete", err)
+				}
+				createdPVCs = append(createdPVCs[:0], copyPVCName) // source already deleted
+
+				// ── 6. Mount the copy and verify data integrity ─────────────────
+				if err := k8s.CreatePod(ctx, client, k8s.PodSpec{
+					Name:       copyPodName,
+					Namespace:  ns,
+					Image:      cfg.Tools.FIO.Image,
+					PVCName:    copyPVCName,
+					VolumeMode: corev1.PersistentVolumeBlock,
+					Labels:     map[string]string{"app": prefix, "role": tag + "-" + mode},
+					Privileged: true,
+				}); err != nil {
+					return fail(copyPodName, mode+"-pod-create", err)
+				}
+				createdPods = append(createdPods, copyPodName)
+
+				if err := k8s.WaitPodReady(ctx, client, ns, copyPodName, cfg.Cluster.WaitTimeout.Duration()); err != nil {
+					return fail(copyPodName, mode+"-pod-ready", err)
+				}
+
+				log.Printf("[Loop %d/Count %d] Verifying marker regions on %s %s", loop, c, mode, copyPodName)
+				verifyScript := fmt.Sprintf(bsciVerifyShellTmpl,
+					regionSHAs[0], regionSHAs[1], regionSHAs[2], regionSHAs[3], fullSHA)
+				vStdout, vStderr, vExit, vErr := k8s.ExecInPod(ctx, client, ns, copyPodName, "fio",
+					[]string{"sh", "-c", verifyScript})
+				if vErr != nil || vExit != 0 {
+					errMsg := fmt.Sprintf("verify script exit=%d stdout=%s stderr=%s err=%v", vExit, vStdout, vStderr, vErr)
+					addResult(copyPodName, tag+"-verify", "fail", errMsg)
+					cleanup()
+					return fmt.Errorf("block integrity verify on %s %s failed: %s", mode, copyPodName, errMsg)
+				}
+				addResult(copyPodName, tag+"-verify", "pass", "")
+				log.Printf("[Loop %d/Count %d] PASS data integrity verified on %s %s:\n%s", loop, c, mode, copyPodName, vStdout)
+
+				cleanup()
+				return nil
+			})
+		}
+
+		if err := eg.Wait(); err != nil {
+			errMu.Lock()
+			if firstErr == nil {
+				firstErr = err
+			}
+			errMu.Unlock()
+		}
+	}
+
+	log.Printf("═══ %s TEST COMPLETE ═══", strings.ToUpper(testName))
+	return firstErr
 }
 
 func DryRunTest(cfg *config.Config, testType string) error {
@@ -3150,6 +3436,38 @@ func DryRunTest(cfg *config.Config, testType string) error {
 				emitBlockRestorePVCYAML(clonePVC, cfg.Cluster.Namespace, storageClass, cfg.Cluster.PVCSize, snapA, cfg.Cluster.Prefix)
 				emitPodYAML(clonePod, clonePVC, cfg.Cluster.Namespace, cfg.Tools.FIO.Image, "Block", cfg.Cluster.Prefix)
 				emitVolumeSnapshotYAML(snapC, cfg.Cluster.Namespace, clonePVC, cfg.Cluster.SnapshotClass)
+			}
+		}
+
+	case "block-snapshot-integrity":
+		for loop := 1; loop <= cfg.Cluster.RunLoop; loop++ {
+			for c := 1; c <= cfg.Cluster.Count; c++ {
+				srcPVC := fmt.Sprintf("%s-bsi-src-pvc-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				srcPod := fmt.Sprintf("%s-bsi-src-pod-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				snap := fmt.Sprintf("%s-bsi-snap-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				restorePVC := fmt.Sprintf("%s-bsi-snapshot-pvc-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				restorePod := fmt.Sprintf("%s-bsi-snapshot-pod-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+
+				emitPVCYAML(srcPVC, cfg.Cluster.Namespace, storageClass, cfg.Cluster.PVCSize, "Block", "ReadWriteOnce", cfg.Cluster.Prefix)
+				emitPodYAML(srcPod, srcPVC, cfg.Cluster.Namespace, cfg.Tools.FIO.Image, "Block", cfg.Cluster.Prefix)
+				emitVolumeSnapshotYAML(snap, cfg.Cluster.Namespace, srcPVC, cfg.Cluster.SnapshotClass)
+				emitBlockRestorePVCYAML(restorePVC, cfg.Cluster.Namespace, storageClass, cfg.Cluster.PVCSize, snap, cfg.Cluster.Prefix)
+				emitPodYAML(restorePod, restorePVC, cfg.Cluster.Namespace, cfg.Tools.FIO.Image, "Block", cfg.Cluster.Prefix)
+			}
+		}
+
+	case "block-clone-integrity":
+		for loop := 1; loop <= cfg.Cluster.RunLoop; loop++ {
+			for c := 1; c <= cfg.Cluster.Count; c++ {
+				srcPVC := fmt.Sprintf("%s-bci-src-pvc-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				srcPod := fmt.Sprintf("%s-bci-src-pod-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				clonePVC := fmt.Sprintf("%s-bci-clone-pvc-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+				clonePod := fmt.Sprintf("%s-bci-clone-pod-l%d-c%d", cfg.Cluster.Prefix, loop, c)
+
+				emitPVCYAML(srcPVC, cfg.Cluster.Namespace, storageClass, cfg.Cluster.PVCSize, "Block", "ReadWriteOnce", cfg.Cluster.Prefix)
+				emitPodYAML(srcPod, srcPVC, cfg.Cluster.Namespace, cfg.Tools.FIO.Image, "Block", cfg.Cluster.Prefix)
+				emitBlockClonePVCYAML(clonePVC, cfg.Cluster.Namespace, storageClass, cfg.Cluster.PVCSize, srcPVC, cfg.Cluster.Prefix)
+				emitPodYAML(clonePod, clonePVC, cfg.Cluster.Namespace, cfg.Tools.FIO.Image, "Block", cfg.Cluster.Prefix)
 			}
 		}
 	}
