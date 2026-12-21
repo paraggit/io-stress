@@ -83,8 +83,8 @@ func newRunCmd() *cobra.Command {
 
 	testCmd := &cobra.Command{
 		Use:   "test",
-		Short: "Run lifecycle test suites (snapshot-lifecycle, clone-lifecycle, snapshot-inflight-io, clone-expand-lifecycle, clone-flatten-stress, snapshot-fork-lifecycle, block-lifecycle, snapshot-burst-storm, cephfs-rwx-lifecycle)",
-		Long:  "Run lifecycle test suites such as snapshot-lifecycle, clone-lifecycle, snapshot-inflight-io, clone-expand-lifecycle, clone-flatten-stress, snapshot-fork-lifecycle, block-lifecycle, snapshot-burst-storm, or cephfs-rwx-lifecycle.",
+		Short: "Run lifecycle test suites (snapshot-lifecycle, clone-lifecycle, snapshot-inflight-io, clone-expand-lifecycle, clone-flatten-stress, snapshot-fork-lifecycle, block-lifecycle, snapshot-burst-storm, cephfs-rwx-lifecycle, block-snap-clone-integrity)",
+		Long:  "Run lifecycle test suites such as snapshot-lifecycle, clone-lifecycle, snapshot-inflight-io, clone-expand-lifecycle, clone-flatten-stress, snapshot-fork-lifecycle, block-lifecycle, snapshot-burst-storm, cephfs-rwx-lifecycle, or block-snap-clone-integrity.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return cmd.Help()
 		},
@@ -199,7 +199,19 @@ func newRunCmd() *cobra.Command {
 	}
 	addTestFlags(cephfsRWXTestCmd.Flags())
 
-	testCmd.AddCommand(snapTestCmd, cloneTestCmd, inflightTestCmd, expandTestCmd, flattenTestCmd, forkTestCmd, blockTestCmd, burstTestCmd, cephfsRWXTestCmd)
+	bsciTestCmd := &cobra.Command{
+		Use:           "block-snap-clone-integrity",
+		Short:         "Run Block PVC snapshot→clone byte-level data integrity test (Critical)",
+		Long:          "Write known byte-patterns at fixed offsets (64/128/256/512 MiB) on a raw Block PVC, snapshot the PVC, delete the source, restore a clone from the snapshot, take a second snapshot while the clone is mounted, then verify every region and the full-device SHA-256 on the clone to detect silent data corruption.",
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return executeTestRun(cmd, "block-snap-clone-integrity")
+		},
+	}
+	addTestFlags(bsciTestCmd.Flags())
+
+	testCmd.AddCommand(snapTestCmd, cloneTestCmd, inflightTestCmd, expandTestCmd, flattenTestCmd, forkTestCmd, blockTestCmd, burstTestCmd, cephfsRWXTestCmd, bsciTestCmd)
 	runCmd.AddCommand(fioCmd, objectCmd, testCmd)
 	return runCmd
 }
