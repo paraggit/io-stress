@@ -2427,26 +2427,34 @@ func runBlockSnapCloneIntegrityTest(ctx context.Context, cfg *config.Config, cli
 	// (0x44='D', 0x45='E', 0x46='F', 0x47='G') using "tr" so the data is
 	// deterministic and distinguishable from an all-zero corruption.
 	//
-	// Uses only: sh, dd, tr, sha256sum — all present in the nginx:fio image.
+	// The 1 MiB payload is first staged in a regular file and its size is checked,
+	// because a "dd" reading from a pipe can do a short read() and silently write
+	// only part of the block (observed: 1 KiB of marker data followed by zeros).
+	// All device I/O uses O_DIRECT so results do not depend on the page cache.
+	//
+	// Uses only: sh, head, tr, wc, dd, sha256sum — all present in the nginx:fio image.
 	const writeShell = `set -e
 DEV=/dev/rbdblock
+TMP=/tmp/bsci-blk
 # Write four 1-MiB regions: block offsets 64, 128, 256, 512
 for PAIR in "64:D" "128:E" "256:F" "512:G"; do
 	 BLK="${PAIR%%:*}"
 	 CHR="${PAIR##*:}"
-	 dd if=/dev/zero bs=1048576 count=1 2>/dev/null | tr '\0' "$CHR" | \
-	   dd of="$DEV" bs=1048576 seek="$BLK" count=1 conv=notrunc 2>/dev/null
+	 head -c 1048576 /dev/zero | tr '\0' "$CHR" > "$TMP"
+	 [ "$(wc -c < "$TMP")" -eq 1048576 ] || { echo "short payload for block $BLK" >&2; exit 1; }
+	 dd if="$TMP" of="$DEV" bs=1048576 seek="$BLK" count=1 oflag=direct conv=notrunc 2>/dev/null
 done
+rm -f "$TMP"
 sync
 # Read back each region and print sha256
 for PAIR in "64:67108864" "128:134217728" "256:268435456" "512:536870912"; do
 	 BLK="${PAIR%%:*}"
 	 OFF="${PAIR##*:}"
-	 SHA=$(dd if="$DEV" bs=1048576 skip="$BLK" count=1 2>/dev/null | sha256sum | awk '{print $1}')
+	 SHA=$(dd if="$DEV" bs=1048576 skip="$BLK" count=1 iflag=direct 2>/dev/null | sha256sum | awk '{print $1}')
 	 echo "offset=${OFF} len=1048576 sha256=${SHA}"
 done
 # Full-device sha256
-FSHA=$(sha256sum "$DEV" | awk '{print $1}')
+FSHA=$(dd if="$DEV" bs=1048576 iflag=direct 2>/dev/null | sha256sum | awk '{print $1}')
 echo "full_device sha256=${FSHA}"
 `
 
@@ -2459,7 +2467,7 @@ DEV=/dev/rbdblock
 FAILED=0
 check() {
 	 BLK="$1" OFF="$2" EXP="$3"
-	 GOT=$(dd if="$DEV" bs=1048576 skip="$BLK" count=1 2>/dev/null | sha256sum | awk '{print $1}')
+	 GOT=$(dd if="$DEV" bs=1048576 skip="$BLK" count=1 iflag=direct 2>/dev/null | sha256sum | awk '{print $1}')
 	 if [ "$GOT" = "$EXP" ]; then
 	   echo "offset=${OFF} len=1048576 sha_match=true sha256=${GOT}"
 	 else
@@ -2471,7 +2479,7 @@ check 64  67108864  %s
 check 128 134217728 %s
 check 256 268435456 %s
 check 512 536870912 %s
-FSHA=$(sha256sum "$DEV" | awk '{print $1}')
+FSHA=$(dd if="$DEV" bs=1048576 iflag=direct 2>/dev/null | sha256sum | awk '{print $1}')
 EXPFULL=%s
 if [ "$FSHA" = "$EXPFULL" ]; then
 	 echo "full_device sha_match=true sha256=${FSHA}"
@@ -2714,17 +2722,20 @@ fi
 				//   3. Running "rbd flatten <pool>/<image>" while clonePod is live.
 				//   4. Verifying data on the STILL-OPEN clone pod — passes on a fixed
 				//      build, returns all zeros on a buggy one.
+				toolsNS := "openshift-storage"
+				toolsPod := ""
+				cephPool := rbdPoolFromStorageClass(storageClass)
 				snapImgName, imgErr := k8s.GetSnapshotImageName(ctx, client, ns, snapAName)
 				if imgErr != nil {
 					// Non-fatal: log and skip the flatten gate so the basic test still runs.
 					log.Printf("[Loop %d/Count %d] WARNING: cannot resolve RBD image for %s: %v — skipping flatten gate", loop, c, snapAName, imgErr)
 				} else {
-					toolsNS := "openshift-storage"
-					toolsPod, toolsErr := k8s.FindRookCephToolsPod(ctx, client, toolsNS)
+					var toolsErr error
+					toolsPod, toolsErr = k8s.FindRookCephToolsPod(ctx, client, toolsNS)
 					if toolsErr != nil {
+						toolsPod = ""
 						log.Printf("[Loop %d/Count %d] WARNING: cannot find rook-ceph-tools pod: %v — skipping flatten gate", loop, c, toolsErr)
 					} else {
-						cephPool := rbdPoolFromStorageClass(storageClass)
 						flattenTarget := cephPool + "/" + snapImgName
 						log.Printf("[Loop %d/Count %d] Forcing rbd flatten on %s via %s/%s (clone pod still running)", loop, c, flattenTarget, toolsNS, toolsPod)
 						fStdout, fStderr, fExit, fErr := k8s.ExecInPod(ctx, client, toolsNS, toolsPod, "rook-ceph-tools",
@@ -2751,6 +2762,10 @@ fi
 					[]string{"sh", "-c", verifyScript})
 				if vErr != nil || vExit != 0 {
 					errMsg := fmt.Sprintf("verify script exit=%d stdout=%s stderr=%s err=%v", vExit, vStdout, vStderr, vErr)
+					diag := bsciFailureDiagnostics(ctx, cfg, client, ns, clonePodName, clonePVCName, verifyScript,
+						toolsNS, toolsPod, cephPool, snapImgName)
+					log.Printf("[Loop %d/Count %d] BSCI verify failed on %s; diagnostics:\n%s", loop, c, clonePodName, diag)
+					errMsg += "\n--- diagnostics ---\n" + diag
 					addResult(clonePodName, "bsci-verify", "fail", errMsg)
 					cleanup()
 					return fmt.Errorf("block integrity verify on clone %s failed (DFBUGS-13590 regression): %s", clonePodName, errMsg)
@@ -2774,6 +2789,66 @@ fi
 
 	log.Printf("═══ BLOCK SNAP-CLONE INTEGRITY TEST COMPLETE ═══")
 	return firstErr
+}
+
+// bsciFailureDiagnostics gathers evidence after a clone verify failure so a
+// stale krbd cache (data returns after a remount) can be told apart from
+// data that is really missing on the image (still wrong after a remount).
+// It never returns an error; each step appends its outcome to the result.
+func bsciFailureDiagnostics(ctx context.Context, cfg *config.Config, client *k8s.Client, ns, clonePod, clonePVC, verifyScript, toolsNS, toolsPod, cephPool, snapImg string) string {
+	var b strings.Builder
+	run := func(label, namespace, pod, container string, cmd []string) {
+		out, errOut, code, err := k8s.ExecInPod(ctx, client, namespace, pod, container, cmd)
+		fmt.Fprintf(&b, "[%s] exit=%d err=%v\n%s%s\n", label, code, err, strings.TrimSpace(string(out)), strings.TrimSpace(string(errOut)))
+	}
+
+	run("node kernel (uname -r)", ns, clonePod, "fio", []string{"uname", "-r"})
+	if toolsPod != "" && snapImg != "" {
+		run("rbd info "+snapImg, toolsNS, toolsPod, "rook-ceph-tools", []string{"rbd", "info", "-p", cephPool, snapImg})
+		run("rbd du "+snapImg, toolsNS, toolsPod, "rook-ceph-tools", []string{"rbd", "du", "-p", cephPool, snapImg})
+	} else {
+		b.WriteString("[rbd info/du] skipped: no rook-ceph-tools pod or snapshot image name\n")
+	}
+
+	// Remount: recreate the pod on the same clone PVC and re-run the verify.
+	// Data present after a remount => stale krbd state; still zeros => data lost on the image.
+	if cfg.Cluster.NoCleanup {
+		b.WriteString("[remount verify] skipped: --no-cleanup keeps the failed pod for inspection\n")
+		return b.String()
+	}
+	timeout := cfg.Cluster.WaitTimeout.Duration()
+	if err := k8s.DeletePod(ctx, client, ns, clonePod); err != nil {
+		fmt.Fprintf(&b, "[remount verify] delete pod failed: %v\n", err)
+		return b.String()
+	}
+	if err := k8s.WaitPodDeleted(ctx, client, ns, clonePod, timeout); err != nil {
+		fmt.Fprintf(&b, "[remount verify] wait pod deleted failed: %v\n", err)
+		return b.String()
+	}
+	if err := k8s.CreatePod(ctx, client, k8s.PodSpec{
+		Name:       clonePod,
+		Namespace:  ns,
+		Image:      cfg.Tools.FIO.Image,
+		PVCName:    clonePVC,
+		VolumeMode: corev1.PersistentVolumeBlock,
+		Labels:     map[string]string{"app": cfg.Cluster.Prefix, "role": "bsci-clone"},
+		Privileged: true,
+	}); err != nil {
+		fmt.Fprintf(&b, "[remount verify] recreate pod failed: %v\n", err)
+		return b.String()
+	}
+	if err := k8s.WaitPodReady(ctx, client, ns, clonePod, timeout); err != nil {
+		fmt.Fprintf(&b, "[remount verify] pod not ready: %v\n", err)
+		return b.String()
+	}
+	out, errOut, code, err := k8s.ExecInPod(ctx, client, ns, clonePod, "fio", []string{"sh", "-c", verifyScript})
+	if err == nil && code == 0 {
+		b.WriteString("[remount verify] PASS: data intact after remount => stale krbd state suspected (DFBUGS-13590)\n")
+	} else {
+		fmt.Fprintf(&b, "[remount verify] FAIL: data still wrong after remount => data lost on image. exit=%d err=%v\n%s%s\n",
+			code, err, strings.TrimSpace(string(out)), strings.TrimSpace(string(errOut)))
+	}
+	return b.String()
 }
 
 // parseBlockIntegrityOutput parses the output of writeShell / verifyShellTmpl.
