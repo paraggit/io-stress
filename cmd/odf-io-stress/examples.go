@@ -423,4 +423,40 @@ var testExamples = map[string]string{
 # Preview manifests
 ./odf-io-stress run test cephfs-rwx-lifecycle --count 2 --dry-run
 `,
+	"block-snap-clone-integrity": `# Default Block PVC snapshot-to-clone byte-level data integrity test with post-flatten verification (Critical scenario)
+./odf-io-stress run test block-snap-clone-integrity
+
+# Configure iterations and parallel volumes
+./odf-io-stress run test block-snap-clone-integrity --count 4 --run-loop 10
+
+# Larger PVC
+./odf-io-stress run test block-snap-clone-integrity --pvc-size 20Gi --count 2
+
+# Preview manifests
+./odf-io-stress run test block-snap-clone-integrity --count 2 --run-loop 1 --dry-run
+`,
+	"block-snapshot-integrity": `# Default Block PVC snapshot byte-level data integrity test (Critical scenario)
+./odf-io-stress run test block-snapshot-integrity
+
+# Configure iterations and parallel volumes
+./odf-io-stress run test block-snapshot-integrity --count 4 --run-loop 10
+
+# Larger PVC
+./odf-io-stress run test block-snapshot-integrity --pvc-size 20Gi --count 2
+
+# Preview manifests
+./odf-io-stress run test block-snapshot-integrity --count 2 --run-loop 1 --dry-run
+`,
+	"block-clone-integrity": `# Default Block PVC clone byte-level data integrity test (Critical scenario)
+./odf-io-stress run test block-clone-integrity
+
+# Configure iterations and parallel volumes
+./odf-io-stress run test block-clone-integrity --count 4 --run-loop 10
+
+# Larger PVC
+./odf-io-stress run test block-clone-integrity --pvc-size 20Gi --count 2
+
+# Preview manifests
+./odf-io-stress run test block-clone-integrity --count 2 --run-loop 1 --dry-run
+`,
 }

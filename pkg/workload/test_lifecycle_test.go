@@ -274,6 +274,46 @@ func TestDryRunTestBlockSnapCloneIntegrity(t *testing.T) {
 		t.Errorf("output missing volumeMode: Block:\n%s", out)
 	}
 }
+func TestDryRunTestBlockSnapshotIntegrity(t *testing.T) {
+	cfg := config.NewDefault()
+	cfg.Cluster.RunLoop = 1
+	cfg.Cluster.Count = 1
+	cfg.Cluster.Prefix = "test-bsi"
+
+	out := captureStdout(t, func() {
+		if err := DryRunTest(cfg, "block-snapshot-integrity"); err != nil {
+			t.Fatalf("DryRunTest block-snapshot-integrity: %v", err)
+		}
+	})
+
+	for _, want := range []string{"test-bsi-bsi-src-pvc-l1-c1", "test-bsi-bsi-snap-l1-c1", "test-bsi-bsi-snapshot-pvc-l1-c1", "kind: VolumeSnapshot", "volumeMode: Block"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestDryRunTestBlockCloneIntegrity(t *testing.T) {
+	cfg := config.NewDefault()
+	cfg.Cluster.RunLoop = 1
+	cfg.Cluster.Count = 1
+	cfg.Cluster.Prefix = "test-bci"
+
+	out := captureStdout(t, func() {
+		if err := DryRunTest(cfg, "block-clone-integrity"); err != nil {
+			t.Fatalf("DryRunTest block-clone-integrity: %v", err)
+		}
+	})
+
+	for _, want := range []string{"test-bci-bci-src-pvc-l1-c1", "test-bci-bci-clone-pvc-l1-c1", "kind: PersistentVolumeClaim", "volumeMode: Block"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "kind: VolumeSnapshot\n") {
+		t.Errorf("clone test must not emit a VolumeSnapshot:\n%s", out)
+	}
+}
 
 func TestParseBlockIntegrityOutput(t *testing.T) {
 	// Matches the exact format produced by writePython / verifyPythonTmpl

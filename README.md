@@ -809,6 +809,15 @@ You can test deep snapshot chains, clone chains, in-flight I/O crash-consistency
 
 # CephFS ReadWriteMany (RWX) multi-pod snapshot & clone (Medium Scenario - P2)
 ./odf-io-stress run test cephfs-rwx-lifecycle --count 4 --run-loop 10
+
+# Raw block snapshot -> clone byte-level data integrity with post-flatten verify (Critical Scenario - P0)
+./odf-io-stress run test block-snap-clone-integrity --count 2 --run-loop 5
+
+# Raw block snapshot restore byte-level data integrity (Critical Scenario - P0)
+./odf-io-stress run test block-snapshot-integrity --count 2 --run-loop 5
+
+# Raw block PVC clone byte-level data integrity (Critical Scenario - P0)
+./odf-io-stress run test block-clone-integrity --count 2 --run-loop 5
 ```
 
 | Parameter | Default | Description |
@@ -872,6 +881,22 @@ You can test deep snapshot chains, clone chains, in-flight I/O crash-consistency
   1. Creates shared CephFS `ReadWriteMany` (RWX) volume mounted across multiple concurrent pods.
   2. Snapshots and clones the active RWX filesystem.
   3. Verifies MDS capability coherency, multi-node lock release, and file parity.
+
+- **Block Snapshot-to-Clone Integrity (`block-snap-clone-integrity`) - [Critical P0]**:
+  1. Writes known byte patterns (1 MiB at 64/128/256/512 MiB) on a raw Block PVC and records per-region and full-device SHA-256.
+  2. Snapshots the PVC, deletes the source, and restores a clone from the snapshot.
+  3. Takes a second snapshot while the clone is mounted, then forces `rbd flatten` on the intermediate snapshot image while the clone is still open.
+  4. Verifies every region and the full-device SHA-256 on the still-mounted clone. On failure, collects diagnostics and re-verifies after a remount to tell stale krbd state from data lost on the image.
+
+- **Block Snapshot Integrity (`block-snapshot-integrity`) - [Critical P0]**:
+  1. Writes the same marker regions on a raw Block PVC and records the SHA-256 hashes.
+  2. Snapshots the PVC and restores a new Block PVC from the snapshot.
+  3. Deletes the source PVC, mounts the restored PVC, and verifies every region and the full-device SHA-256.
+
+- **Block Clone Integrity (`block-clone-integrity`) - [Critical P0]**:
+  1. Writes the same marker regions on a raw Block PVC and records the SHA-256 hashes.
+  2. Clones the PVC directly (no snapshot), deletes the source PVC, and mounts the clone.
+  3. Verifies every region and the full-device SHA-256 on the clone.
 
 ### Troubleshooting false-positive verify errors
 

@@ -33,6 +33,12 @@ func TestExampleWorkloadPrintsCatalog(t *testing.T) {
 		{name: "test block-lifecycle", args: []string{"example", "test", "block-lifecycle"}, want: blockLifecycleExamples},
 		{name: "test snapshot-burst-storm", args: []string{"example", "test", "snapshot-burst-storm"}, want: snapshotBurstExamples},
 		{name: "test cephfs-rwx-lifecycle", args: []string{"example", "test", "cephfs-rwx-lifecycle"}, want: cephfsRWXExamples},
+		{name: "block-snap-clone-integrity", args: []string{"example", "block-snap-clone-integrity"}, want: blockSnapCloneIntegrityExamples},
+		{name: "test block-snap-clone-integrity", args: []string{"example", "test", "block-snap-clone-integrity"}, want: blockSnapCloneIntegrityExamples},
+		{name: "block-snapshot-integrity", args: []string{"example", "block-snapshot-integrity"}, want: blockSnapshotIntegrityExamples},
+		{name: "test block-snapshot-integrity", args: []string{"example", "test", "block-snapshot-integrity"}, want: blockSnapshotIntegrityExamples},
+		{name: "block-clone-integrity", args: []string{"example", "block-clone-integrity"}, want: blockCloneIntegrityExamples},
+		{name: "test block-clone-integrity", args: []string{"example", "test", "block-clone-integrity"}, want: blockCloneIntegrityExamples},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -57,7 +63,7 @@ func TestExampleWorkloadWithNoNamePrintsBoth(t *testing.T) {
 
 func TestExampleTestWithNoNamePrintsBoth(t *testing.T) {
 	got := runExample(t, []string{"example", "test"})
-	want := "# snapshot-lifecycle\n" + snapshotLifecycleExamples + "# clone-lifecycle\n" + cloneLifecycleExamples + "# snapshot-inflight-io\n" + snapshotInflightExamples + "# clone-expand-lifecycle\n" + cloneExpandExamples + "# clone-flatten-stress\n" + cloneFlattenExamples + "# snapshot-fork-lifecycle\n" + snapshotForkExamples + "# block-lifecycle\n" + blockLifecycleExamples + "# snapshot-burst-storm\n" + snapshotBurstExamples + "# cephfs-rwx-lifecycle\n" + cephfsRWXExamples
+	want := "# snapshot-lifecycle\n" + snapshotLifecycleExamples + "# clone-lifecycle\n" + cloneLifecycleExamples + "# snapshot-inflight-io\n" + snapshotInflightExamples + "# clone-expand-lifecycle\n" + cloneExpandExamples + "# clone-flatten-stress\n" + cloneFlattenExamples + "# snapshot-fork-lifecycle\n" + snapshotForkExamples + "# block-lifecycle\n" + blockLifecycleExamples + "# snapshot-burst-storm\n" + snapshotBurstExamples + "# cephfs-rwx-lifecycle\n" + cephfsRWXExamples + "# block-snap-clone-integrity\n" + blockSnapCloneIntegrityExamples + "# block-snapshot-integrity\n" + blockSnapshotIntegrityExamples + "# block-clone-integrity\n" + blockCloneIntegrityExamples
 	if got != want {
 		t.Fatalf("stdout:\n%s\nwant:\n%s", got, want)
 	}
@@ -557,4 +563,43 @@ const cephfsRWXExamples = `# Default CephFS ReadWriteMany multi-pod snapshot and
 
 # Preview manifests
 ./odf-io-stress run test cephfs-rwx-lifecycle --count 2 --dry-run
+`
+
+const blockSnapCloneIntegrityExamples = `# Default Block PVC snapshot-to-clone byte-level data integrity test with post-flatten verification (Critical scenario)
+./odf-io-stress run test block-snap-clone-integrity
+
+# Configure iterations and parallel volumes
+./odf-io-stress run test block-snap-clone-integrity --count 4 --run-loop 10
+
+# Larger PVC
+./odf-io-stress run test block-snap-clone-integrity --pvc-size 20Gi --count 2
+
+# Preview manifests
+./odf-io-stress run test block-snap-clone-integrity --count 2 --run-loop 1 --dry-run
+`
+
+const blockSnapshotIntegrityExamples = `# Default Block PVC snapshot byte-level data integrity test (Critical scenario)
+./odf-io-stress run test block-snapshot-integrity
+
+# Configure iterations and parallel volumes
+./odf-io-stress run test block-snapshot-integrity --count 4 --run-loop 10
+
+# Larger PVC
+./odf-io-stress run test block-snapshot-integrity --pvc-size 20Gi --count 2
+
+# Preview manifests
+./odf-io-stress run test block-snapshot-integrity --count 2 --run-loop 1 --dry-run
+`
+
+const blockCloneIntegrityExamples = `# Default Block PVC clone byte-level data integrity test (Critical scenario)
+./odf-io-stress run test block-clone-integrity
+
+# Configure iterations and parallel volumes
+./odf-io-stress run test block-clone-integrity --count 4 --run-loop 10
+
+# Larger PVC
+./odf-io-stress run test block-clone-integrity --pvc-size 20Gi --count 2
+
+# Preview manifests
+./odf-io-stress run test block-clone-integrity --count 2 --run-loop 1 --dry-run
 `
