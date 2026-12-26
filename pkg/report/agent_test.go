@@ -152,3 +152,28 @@ func TestEmitAgentSummary_FileMatchesStdout(t *testing.T) {
 		t.Fatalf("failures encoded as null or omitted: %s", onDisk)
 	}
 }
+
+// An object-only run does execute the probes, so dropping the flags from
+// options would contradict "options is the effective set that was used".
+func TestObjectOnlyOptionsKeepCheckFlags(t *testing.T) {
+	o := UsedOptions{
+		ObjectOnly:       true,
+		HealthGate:       true,
+		LeakCheck:        true,
+		CephToolsNS:      "openshift-storage",
+		LeakConfirmDelay: "30s",
+	}
+	data, err := json.Marshal(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"health-gate", "leak-check", "ceph-tools-namespace", "leak-confirm-delay"} {
+		if _, ok := got[key]; !ok {
+			t.Errorf("object-only options dropped %q: %s", key, data)
+		}
+	}
+}

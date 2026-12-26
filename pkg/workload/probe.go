@@ -13,67 +13,51 @@ import (
 	"github.com/red-hat-storage/odf-io-stress/pkg/report"
 )
 
-// cephCSIDrivers are the provisioners whose volumes the leak check owns.
-// Anything else in the PV list belongs to another storage vendor and is
-// counted but never reconciled.
-func cephCSIDrivers(toolsNS string) []string {
-	return []string{
-		toolsNS + ".rbd.csi.ceph.com",
-		toolsNS + ".cephfs.csi.ceph.com",
-	}
-}
-
-// probeSession holds the before-state of the cluster-level checks. It is
-// created before the workload runs and closed after, so the findings describe
-// what the workload did rather than what it found.
+// probeSession holds the pre-workload state of the cluster-level checks. It
+// is created before the workload runs and closed after, so the findings
+// describe what the workload did rather than what it found.
 //
 // An inert session (neither check enabled) costs nothing and returns no
 // findings, which is what keeps the default run byte-identical to before.
 type probeSession struct {
-	cfg    *config.Config
 	client *k8s.Client
 	exec   health.ExecFunc
 
 	healthGate bool
 	leakCheck  bool
 
-	before     *health.Snapshot
-	firstPass  leak.Pass
-	setupErrs  []report.Finding
+	before    *health.Snapshot
+	baseline  *leak.Pass
+	setupErrs []report.Finding
+
 	pools      []string
 	fsName     string
-	drivers    []string
+	rbdSC      string
+	cephfsSC   string
 	toolsNS    string
 	confirmGap time.Duration
 }
 
+// startProbes resolves the toolbox and captures the pre-workload state.
 func startProbes(ctx context.Context, cfg *config.Config, client *k8s.Client) *probeSession {
 	checks := cfg.Cluster.Checks
-	s := &probeSession{
-		cfg:        cfg,
-		client:     client,
-		healthGate: checks.HealthGate,
-		leakCheck:  checks.LeakCheck,
-		toolsNS:    checks.ToolsNS,
-		confirmGap: checks.ConfirmDelay.Duration(),
+	if !checks.HealthGate && !checks.LeakCheck {
+		return &probeSession{}
 	}
-	if !s.healthGate && !s.leakCheck {
-		return s
-	}
-	if s.toolsNS == "" {
-		s.toolsNS = config.NewDefault().Cluster.Checks.ToolsNS
-	}
-	s.pools = []string{rbdPoolFromStorageClass(cfg.Cluster.RBD.StorageClass)}
-	s.fsName = cephFSNameFromStorageClass(cfg.Cluster.CephFS.StorageClass)
-	s.drivers = cephCSIDrivers(s.toolsNS)
 
-	exec, err := health.ToolboxExec(client, s.toolsNS)
+	toolsNS := checks.ToolsNS
+	if toolsNS == "" {
+		toolsNS = config.NewDefault().Cluster.Checks.ToolsNS
+	}
+
+	exec, err := health.ToolboxExec(ctx, client, toolsNS)
 	if err != nil {
 		// No toolbox is a very common cluster shape. Record it as a warning
 		// per enabled check and let the run proceed: losing the oracle must
 		// never cost the workload result.
 		log.Printf("cluster checks: %v (checks will report a warning)", err)
-		if s.healthGate {
+		s := newProbeSession(cfg, client, nil)
+		if checks.HealthGate {
 			s.setupErrs = append(s.setupErrs, report.Finding{
 				Kind:     "probe-failed",
 				Severity: report.SeverityWarn,
@@ -81,7 +65,7 @@ func startProbes(ctx context.Context, cfg *config.Config, client *k8s.Client) *p
 				Detail:   err.Error(),
 			})
 		}
-		if s.leakCheck {
+		if checks.LeakCheck {
 			s.setupErrs = append(s.setupErrs, report.Finding{
 				Kind:     "leak-probe-failed",
 				Severity: report.SeverityWarn,
@@ -91,10 +75,55 @@ func startProbes(ctx context.Context, cfg *config.Config, client *k8s.Client) *p
 		}
 		return s
 	}
-	s.exec = exec
 
+	s := newProbeSession(cfg, client, exec)
+	s.resolveTargets(ctx)
+	s.baselinePass(ctx)
+	return s
+}
+
+// newProbeSession builds a session over an already-resolved exec. Split out
+// from startProbes so tests can drive the session with a scripted exec.
+func newProbeSession(cfg *config.Config, client *k8s.Client, exec health.ExecFunc) *probeSession {
+	checks := cfg.Cluster.Checks
+	toolsNS := checks.ToolsNS
+	if toolsNS == "" {
+		toolsNS = config.NewDefault().Cluster.Checks.ToolsNS
+	}
+	return &probeSession{
+		client:     client,
+		exec:       exec,
+		healthGate: checks.HealthGate,
+		leakCheck:  checks.LeakCheck,
+		toolsNS:    toolsNS,
+		confirmGap: checks.ConfirmDelay.Duration(),
+		pools:      []string{rbdPoolFromStorageClass(cfg.Cluster.RBD.StorageClass)},
+		fsName:     cephFSNameFromStorageClass(cfg.Cluster.CephFS.StorageClass),
+		rbdSC:      cfg.Cluster.RBD.StorageClass,
+		cephfsSC:   cfg.Cluster.CephFS.StorageClass,
+	}
+}
+
+// resolveTargets replaces the name-derived pool and filesystem with the ones
+// the StorageClass actually names. The heuristic is right for a default ODF
+// install and wrong for any custom CephBlockPool, and a wrong pool scans
+// nothing at all — so prefer the authoritative source when it is readable.
+func (s *probeSession) resolveTargets(ctx context.Context) {
+	if pool, ok := k8s.StorageClassParam(ctx, s.client, s.rbdSC, "pool"); ok && pool != "" {
+		s.pools = []string{pool}
+	}
+	if fs, ok := k8s.StorageClassParam(ctx, s.client, s.cephfsSC, "fsName"); ok && fs != "" {
+		s.fsName = fs
+	}
+}
+
+// baselinePass captures the pre-workload state used for attribution.
+func (s *probeSession) baselinePass(ctx context.Context) {
+	if s.exec == nil {
+		return
+	}
 	if s.healthGate {
-		s.before = health.Take(ctx, exec, client, s.toolsNS)
+		s.before = health.Take(ctx, s.exec, s.client, s.toolsNS)
 		if s.before.Status != nil {
 			log.Printf("health gate: baseline %s, %d/%d OSDs up, %d PGs not active+clean",
 				s.before.Status.Health, s.before.Status.OSDsUp,
@@ -102,12 +131,19 @@ func startProbes(ctx context.Context, cfg *config.Config, client *k8s.Client) *p
 		}
 	}
 	if s.leakCheck {
-		s.firstPass = s.takeLeakPass(ctx)
+		p := s.takeLeakPass(ctx)
+		s.baseline = &p
 	}
-	return s
 }
 
-// finish captures the after-state and turns both comparisons into findings.
+// finish captures the post-workload state and turns both comparisons into
+// findings.
+//
+// Both leak confirmation passes happen here, after the workload. A pass taken
+// before it cannot contain an object the run went on to strand, so pairing a
+// pre-run pass with a post-run one would suppress exactly the leaks the check
+// exists to find — while reporting every inherited orphan as this run's. The
+// pre-run pass is a baseline for attribution only.
 func (s *probeSession) finish(ctx context.Context) []report.Finding {
 	if s == nil || (!s.healthGate && !s.leakCheck) {
 		return nil
@@ -117,33 +153,45 @@ func (s *probeSession) finish(ctx context.Context) []report.Finding {
 		return findings
 	}
 
+	var first leak.Pass
+	if s.leakCheck {
+		first = s.takeLeakPass(ctx)
+	}
+
+	// The confirmation gap is what separates "this run leaked it" from
+	// "another run was mid-provision".
+	confirmed := sleepCtx(ctx, s.confirmGap)
+
+	// The health snapshot comes after the gap so it also covers it: a pod
+	// that crashes during the confirmation window is still the run's problem.
 	if s.healthGate {
 		after := health.Take(ctx, s.exec, s.client, s.toolsNS)
 		findings = append(findings, health.Compare(s.before, after)...)
 	}
 
 	if s.leakCheck {
-		// The confirmation gap is what separates "this run leaked it" from
-		// "another run was mid-provision". Skip it if the context is done;
-		// a single-pass reconcile then reports nothing, which is the safe
-		// direction to fail.
-		if !sleepCtx(ctx, s.confirmGap) {
+		if !confirmed {
 			log.Printf("leak check: cancelled before the confirmation pass; skipping")
-			return findings
+			return append(findings, report.Finding{
+				Kind:     "leak-probe-failed",
+				Severity: report.SeverityWarn,
+				Summary:  "skipped: cancelled before the confirmation pass",
+			})
 		}
 		second := s.takeLeakPass(ctx)
-		findings = append(findings, leak.Reconcile(s.firstPass, second)...)
+		findings = append(findings, leak.Reconcile(s.baseline, first, second)...)
 	}
 	return findings
 }
 
 func (s *probeSession) takeLeakPass(ctx context.Context) leak.Pass {
 	p := leak.Pass{Ceph: leak.CollectCeph(ctx, s.exec, s.pools, s.fsName)}
-	kube, err := leak.CollectKube(ctx, s.client, s.drivers)
+	kube, err := leak.CollectKube(ctx, s.client, leak.CephCSIDriverSuffixes)
 	if err != nil {
+		// Leave Kube nil. Reconcile refuses to report orphans without both
+		// inventories, because an absent one would mean "Kubernetes owns
+		// nothing" and accuse the entire backend.
 		p.Ceph.Errors = append(p.Ceph.Errors, err.Error())
-		// An empty-but-non-nil inventory would make every backend object look
-		// orphaned. Leave Kube nil and let Reconcile see no confirmed orphans.
 		return p
 	}
 	p.Kube = kube
@@ -167,7 +215,8 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 
 // cephFSNameFromStorageClass maps the CephFS StorageClass to the filesystem
 // name, mirroring rbdPoolFromStorageClass: ODF names the class
-// "<cluster>-cephfs" and the filesystem "<cluster>-cephfilesystem".
+// "<cluster>-cephfs" and the filesystem "<cluster>-cephfilesystem". Only a
+// fallback; resolveTargets prefers the StorageClass's own fsName parameter.
 func cephFSNameFromStorageClass(sc string) string {
 	if strings.HasSuffix(sc, "-cephfs") {
 		return strings.TrimSuffix(sc, "-cephfs") + "-cephfilesystem"

@@ -58,9 +58,18 @@ func Compare(before, after *Snapshot) []report.Finding {
 				fmt.Sprintf("was %d before the run, now %d of %d; states: %s",
 					prev.PGsNotActiveClean, cur.PGsNotActiveClean, cur.PGsTotal, pgStateDetail(cur)))
 		}
-		if cur.SlowOps > 0 {
+		// Slow ops follow the same attribution rule as HEALTH_WARN: a cluster
+		// that was already grinding before the workload started is not this
+		// run's finding.
+		switch {
+		case prev != nil && cur.SlowOps > prev.SlowOps:
 			add("slow-ops", report.SeverityError,
-				fmt.Sprintf("Ceph reports %d slow ops", cur.SlowOps), checkDetail(cur))
+				fmt.Sprintf("Ceph reports %d slow ops", cur.SlowOps),
+				fmt.Sprintf("%d before the run, %d now; %s", prev.SlowOps, cur.SlowOps, checkDetail(cur)))
+		case prev == nil && cur.SlowOps > 0:
+			add("slow-ops", report.SeverityWarn,
+				fmt.Sprintf("Ceph reports %d slow ops (no baseline to attribute them)", cur.SlowOps),
+				checkDetail(cur))
 		}
 		if prev != nil && cur.BlocklistedClients > prev.BlocklistedClients {
 			add("blocklist", report.SeverityError,
@@ -98,6 +107,13 @@ func Compare(before, after *Snapshot) []report.Finding {
 	if after.Err != "" {
 		add("probe-failed", report.SeverityWarn,
 			"could not read cluster health", after.Err)
+	}
+	// A baseline that never ran silently disables every comparative rule
+	// above, so the user has to be told; otherwise a green gate looks like
+	// evidence when it is only an absence of evidence.
+	if before != nil && before.Err != "" {
+		add("probe-failed", report.SeverityWarn,
+			"no baseline: comparisons against the pre-run state were skipped", before.Err)
 	}
 	return findings
 }

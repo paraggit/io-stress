@@ -150,3 +150,18 @@ func StorageClassExists(ctx context.Context, c *Client, name string) error {
 	}
 	return err
 }
+
+// StorageClassParam reads one parameter from a StorageClass. The second
+// return is false when the class is unreadable or has no such parameter, so
+// callers can fall back to a naming heuristic rather than scanning nothing.
+func StorageClassParam(ctx context.Context, c *Client, scName, key string) (string, bool) {
+	if c == nil || c.Clientset == nil || scName == "" {
+		return "", false
+	}
+	sc, err := c.Clientset.StorageV1().StorageClasses().Get(ctx, scName, metav1.GetOptions{})
+	if err != nil {
+		return "", false
+	}
+	v, ok := sc.Parameters[key]
+	return v, ok
+}

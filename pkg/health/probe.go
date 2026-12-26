@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -20,18 +21,29 @@ const toolsContainer = "rook-ceph-tools"
 // canned output with no cluster and no network.
 type ExecFunc func(ctx context.Context, cmd []string) ([]byte, error)
 
+// CommandTimeout bounds every toolbox command.
+//
+// "ceph status" blocks indefinitely when there is no MON quorum — which is
+// exactly the cluster state the health gate exists to detect. Without this
+// the gate would hang the run after the workload had already finished, with
+// results collected but summary.json never written. A timeout surfaces as
+// the intended probe-failed warning instead.
+const CommandTimeout = 2 * time.Minute
+
 // ToolboxExec resolves the rook-ceph-tools pod once and returns an ExecFunc
 // bound to it. It fails when the toolbox is not deployed, which is common
 // enough that callers are expected to degrade to a warning rather than abort.
-func ToolboxExec(c *k8s.Client, toolsNS string) (ExecFunc, error) {
+func ToolboxExec(ctx context.Context, c *k8s.Client, toolsNS string) (ExecFunc, error) {
 	if c == nil || c.Clientset == nil {
 		return nil, fmt.Errorf("kubernetes client not configured")
 	}
-	pod, err := k8s.FindRookCephToolsPod(context.Background(), c, toolsNS)
+	pod, err := k8s.FindRookCephToolsPod(ctx, c, toolsNS)
 	if err != nil {
 		return nil, err
 	}
 	return func(ctx context.Context, cmd []string) ([]byte, error) {
+		ctx, cancel := context.WithTimeout(ctx, CommandTimeout)
+		defer cancel()
 		stdout, stderr, code, err := k8s.ExecInPod(ctx, c, toolsNS, pod, toolsContainer, cmd)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", strings.Join(cmd, " "), err)
@@ -58,33 +70,36 @@ func Take(ctx context.Context, exec ExecFunc, c *k8s.Client, toolsNS string) *Sn
 		return snap
 	}
 
-	raw, err := exec(ctx, []string{"ceph", "status", "--format", "json"})
-	if err != nil {
-		snap.Err = err.Error()
-		return snap
-	}
-	status, err := ParseStatus(raw)
-	if err != nil {
-		snap.Err = err.Error()
-		return snap
-	}
+	// The Ceph read and the pod survey are independent. One failing must not
+	// cost the other: a snapshot with pods but no Ceph status still lets the
+	// pod rules compare, and losing the pod list on the baseline would make
+	// every long-lived pod look like it restarted during the run.
+	var errs []string
 
-	// A blocklist read that fails is not worth losing the whole snapshot for;
-	// the count stays 0 and the gate simply has one less signal.
-	if raw, err := exec(ctx, []string{"ceph", "osd", "blocklist", "ls"}); err == nil {
-		if n, err := ParseBlocklist(raw); err == nil {
-			status.BlocklistedClients = n
+	if raw, err := exec(ctx, []string{"ceph", "status", "--format", "json"}); err != nil {
+		errs = append(errs, err.Error())
+	} else if status, err := ParseStatus(raw); err != nil {
+		errs = append(errs, err.Error())
+	} else {
+		// A blocklist read that fails is not worth losing the whole snapshot
+		// for; the count stays 0 and the gate simply has one less signal.
+		if raw, err := exec(ctx, []string{"ceph", "osd", "blocklist", "ls"}); err == nil {
+			if n, err := ParseBlocklist(raw); err == nil {
+				status.BlocklistedClients = n
+			}
 		}
+		snap.Status = status
 	}
-	snap.Status = status
 
 	if c != nil && c.Clientset != nil {
 		pods, err := c.Clientset.CoreV1().Pods(toolsNS).List(ctx, metav1.ListOptions{})
 		if err != nil {
-			snap.Err = fmt.Sprintf("list pods in %s: %v", toolsNS, err)
-			return snap
+			errs = append(errs, fmt.Sprintf("list pods in %s: %v", toolsNS, err))
+		} else {
+			snap.Pods = SummarizePods(pods.Items)
 		}
-		snap.Pods = SummarizePods(pods.Items)
 	}
+
+	snap.Err = strings.Join(errs, "; ")
 	return snap
 }

@@ -89,3 +89,31 @@ func TestCompareNilAfterReturnsNil(t *testing.T) {
 		t.Errorf("got %v", got)
 	}
 }
+
+func TestCompareSlowOpsIsComparativeWithABaseline(t *testing.T) {
+	before := &Snapshot{Status: &Status{Health: "HEALTH_WARN", SlowOps: 3}}
+	after := &Snapshot{Status: &Status{Health: "HEALTH_WARN", SlowOps: 3}}
+	for _, f := range Compare(before, after) {
+		if f.Kind == "slow-ops" {
+			t.Errorf("pre-existing slow ops must not be a new finding: %+v", f)
+		}
+	}
+}
+
+func TestCompareSlowOpsWithoutBaselineIsOnlyAWarning(t *testing.T) {
+	got := Compare(nil, &Snapshot{Status: &Status{Health: "HEALTH_WARN", SlowOps: 2}})
+	for _, f := range got {
+		if f.Kind == "slow-ops" && f.Severity != report.SeverityWarn {
+			t.Errorf("no baseline means slow ops cannot be attributed: %+v", f)
+		}
+	}
+}
+
+func TestCompareReportsAFailedBaseline(t *testing.T) {
+	before := &Snapshot{Err: "exec: no such pod"}
+	after := &Snapshot{Status: &Status{Health: "HEALTH_OK"}}
+	kinds := findingKinds(Compare(before, after))
+	if !slices.Contains(kinds, "probe-failed") {
+		t.Errorf("a baseline that never ran must be visible, got %v", kinds)
+	}
+}

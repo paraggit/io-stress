@@ -17,6 +17,8 @@ import (
 
 const rbdDriver = "openshift-storage.rbd.csi.ceph.com"
 
+var leakDriverSuffixes = CephCSIDriverSuffixes
+
 func kubeTestClient(t *testing.T, pvs []*corev1.PersistentVolume, contents []*unstructured.Unstructured) *k8s.Client {
 	t.Helper()
 	sch := runtime.NewScheme()
@@ -80,7 +82,7 @@ func TestCollectKubeMapsHandlesToImageNames(t *testing.T) {
 				"0001-0011-openshift-storage-0000000000000002-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"),
 		},
 	)
-	inv, err := CollectKube(context.Background(), c, []string{rbdDriver})
+	inv, err := CollectKube(context.Background(), c, leakDriverSuffixes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +100,7 @@ func TestCollectKubeMapsHandlesToImageNames(t *testing.T) {
 func TestCollectKubeIgnoresForeignDrivers(t *testing.T) {
 	c := kubeTestClient(t,
 		[]*corev1.PersistentVolume{csiPV("pv-aws", "ebs.csi.aws.com", "vol-0123456789")}, nil)
-	inv, err := CollectKube(context.Background(), c, []string{rbdDriver})
+	inv, err := CollectKube(context.Background(), c, leakDriverSuffixes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,11 +114,31 @@ func TestCollectKubeIgnoresForeignDrivers(t *testing.T) {
 
 func TestCollectKubeSkipsNonCSIVolumes(t *testing.T) {
 	c := kubeTestClient(t, []*corev1.PersistentVolume{hostPathPV("pv-host")}, nil)
-	inv, err := CollectKube(context.Background(), c, []string{rbdDriver})
+	inv, err := CollectKube(context.Background(), c, leakDriverSuffixes)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(inv.Images) != 0 {
 		t.Errorf("got %v", inv.Images)
+	}
+}
+
+// The driver prefix is the namespace ODF was installed into, which need not
+// match --ceph-tools-namespace. Suffix matching keeps the inventory correct
+// when they differ; a miss would make every Ceph object look orphaned.
+func TestCollectKubeMatchesDriverBySuffix(t *testing.T) {
+	c := kubeTestClient(t, []*corev1.PersistentVolume{
+		csiPV("pv-1", "some-other-ns.rbd.csi.ceph.com",
+			"0001-0011-some-other-ns-0000000000000002-ef74f016-eefd-4363-b119-734ee1843795"),
+	}, nil)
+	inv, err := CollectKube(context.Background(), c, leakDriverSuffixes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(inv.Images) != 1 {
+		t.Errorf("want the volume mapped regardless of namespace prefix, got %v", inv.Images)
+	}
+	if !inv.Owners["pv-1"] {
+		t.Errorf("want the PV name in Owners for omap matching, got %v", inv.Owners)
 	}
 }

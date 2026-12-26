@@ -144,6 +144,11 @@ type objectOnlyOptions struct {
 	MaxParallel          int    `json:"max-parallel"`
 	MaxParallelProvision int    `json:"max-parallel-provision"`
 
+	HealthGate       bool   `json:"health-gate,omitempty"`
+	LeakCheck        bool   `json:"leak-check,omitempty"`
+	CephToolsNS      string `json:"ceph-tools-namespace,omitempty"`
+	LeakConfirmDelay string `json:"leak-confirm-delay,omitempty"`
+
 	Object                 bool   `json:"object,omitempty"`
 	ObjectOnly             bool   `json:"object-only,omitempty"`
 	ObjectBackend          string `json:"object-backend,omitempty"`
@@ -188,6 +193,10 @@ func (o UsedOptions) MarshalJSON() ([]byte, error) {
 		DryRun:                 o.DryRun,
 		MaxParallel:            o.MaxParallel,
 		MaxParallelProvision:   o.MaxParallelProvision,
+		HealthGate:             o.HealthGate,
+		LeakCheck:              o.LeakCheck,
+		CephToolsNS:            o.CephToolsNS,
+		LeakConfirmDelay:       o.LeakConfirmDelay,
 		Object:                 o.Object,
 		ObjectOnly:             o.ObjectOnly,
 		ObjectBackend:          o.ObjectBackend,

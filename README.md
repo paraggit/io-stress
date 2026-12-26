@@ -941,9 +941,13 @@ The comparison is deliberately asymmetric, because the run is only answerable fo
 | `HEALTH_WARN` before *and* after | warning — pre-existing, not this run's doing |
 | `HEALTH_ERR` after | error, regardless of the baseline |
 | More PGs not `active+clean` than at the start | error |
-| Any `slow ops` | error |
+| More `slow ops` than at the start | error |
 | More blocklisted clients, fewer OSDs up, or fewer MONs in quorum | error |
-| An ODF pod restarted or went not-ready during the run | error |
+| An ODF pod's restart count went up during the run | error |
+| An ODF pod went from Ready to not-Ready during the run | error |
+| The baseline could not be read | warning, and every comparative rule above is skipped |
+
+Every rule is comparative, and a pod with no baseline entry is skipped entirely. An ODF cluster that has been up for weeks has pods with large lifetime restart counts and components that were already unhealthy; none of that is the run's doing. Pods in a terminal phase are ignored for the same reason — `openshift-storage` always holds Completed `rook-ceph-osd-prepare` Job pods, and a Succeeded pod reports `Ready=False` forever.
 
 ### `--leak-check`
 
@@ -952,6 +956,14 @@ Lists what Ceph actually holds — `rbd ls` and `rbd trash ls` per pool, `ceph f
 The scope is cluster-wide on purpose: an image is only an orphan if *no* PV anywhere claims it, and a namespace-scoped view would report every other tenant's volumes as leaks. For the same reason PVs belonging to other CSI drivers are counted and skipped, never reconciled.
 
 **Why two passes.** On a shared cluster another run is creating and binding volumes continuously, and an image observed between its `rbd create` and its PV write is not a leak. An orphan therefore has to appear in both passes, `--leak-confirm-delay` apart, before it is reported. That trades a little sensitivity for a check that does not cry wolf — and a leak check nobody trusts is worse than no leak check. Raise the delay on a busy cluster.
+
+**Both confirmation passes run after the workload.** A pass taken before it cannot contain an object the run went on to strand, so pairing a pre-run pass with a post-run one would suppress exactly the leaks the check exists to find.
+
+**A third pass runs before the workload, as a baseline.** Orphans already present there are reported as one `leak-pre-existing` **warning** rather than errors — the same attribution rule the health gate applies to a pre-existing `HEALTH_WARN`. Only an orphan this run created fails it.
+
+**What never fails the run on its own:** an `rbd trash` entry, because an image is in the trash precisely *because* its PV is gone and ceph-csi purges asynchronously; those are `warn`. Neither does a probe that could not run — a missing toolbox, an unreadable pool, a PV list the run lacks RBAC for, or a CSI driver set that matched nothing. In every one of those cases the check reports that it could not run rather than guessing, because an absent Kubernetes inventory would otherwise read as "Kubernetes owns nothing" and accuse the entire backend.
+
+The pool and filesystem come from the StorageClass's own `pool` / `fsName` parameters, falling back to the ODF default naming when they cannot be read.
 
 ### Reading the result
 

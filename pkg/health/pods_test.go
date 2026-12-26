@@ -60,9 +60,46 @@ func TestPodDeltaDetectsRestart(t *testing.T) {
 	}
 }
 
-func TestPodDeltaTreatsNewPodAsZeroBaseline(t *testing.T) {
-	restarted, _ := PodDelta(nil, []PodState{{Name: "new", RestartCount: 2, Ready: true}})
-	if len(restarted) != 1 {
-		t.Errorf("want the new pod's 2 restarts reported, got %v", restarted)
+// A Completed rook-ceph-osd-prepare Job pod always has Ready=False. Counting
+// it as "not ready" would make the gate fire on every real ODF cluster.
+func TestSummarizePodsSkipsTerminalPods(t *testing.T) {
+	got := SummarizePods([]corev1.Pod{
+		pod("rook-ceph-osd-prepare-0", "Succeeded", false, 0),
+		pod("csi-rbdplugin-a", "Running", true, 0),
+		pod("some-failed-job", "Failed", false, 0),
+	})
+	if len(got) != 1 || got[0].Name != "csi-rbdplugin-a" {
+		t.Errorf("want only the Running pod, got %v", got)
+	}
+}
+
+func TestPodDeltaWithoutBaselineReportsNothing(t *testing.T) {
+	restarted, notReady := PodDelta(nil, []PodState{
+		{Name: "long-lived", RestartCount: 7, Ready: true},
+		{Name: "down", RestartCount: 0, Ready: false},
+	})
+	if len(restarted) != 0 {
+		t.Errorf("lifetime restarts are not this run's doing: %v", restarted)
+	}
+	if len(notReady) != 0 {
+		t.Errorf("a pod already down before the run is not this run's doing: %v", notReady)
+	}
+}
+
+func TestPodDeltaNotReadyNeedsAReadyBaseline(t *testing.T) {
+	before := []PodState{{Name: "a", Ready: true}, {Name: "b", Ready: false}}
+	after := []PodState{{Name: "a", Ready: false}, {Name: "b", Ready: false}}
+	_, notReady := PodDelta(before, after)
+	if len(notReady) != 1 || notReady[0].Name != "a" {
+		t.Errorf("only a pod that went Ready->NotReady counts, got %v", notReady)
+	}
+}
+
+func TestPodDeltaIgnoresPodsAbsentFromBaseline(t *testing.T) {
+	before := []PodState{{Name: "a", Ready: true}}
+	after := []PodState{{Name: "a", Ready: true}, {Name: "new", RestartCount: 3, Ready: true}}
+	restarted, _ := PodDelta(before, after)
+	if len(restarted) != 0 {
+		t.Errorf("a pod created during the run has no comparable baseline: %v", restarted)
 	}
 }
