@@ -278,6 +278,15 @@ const fioExamples = `# Default run (4 PVC/pod pairs per backend)
 # Messaging (append log) and AI (checkpoint and dataset) profiles
 ./odf-io-stress run fio --app-type messaging --runtime 120
 ./odf-io-stress run fio --app-type ai --runtime 120
+
+# Fail the run if it degraded the Ceph cluster or restarted an ODF pod
+./odf-io-stress run fio --health-gate
+
+# Fail the run if it stranded an RBD image, CephFS subvolume or omap key
+./odf-io-stress run fio --leak-check
+
+# Both checks, with a longer confirmation window on a busy shared cluster
+./odf-io-stress run fio --health-gate --leak-check --leak-confirm-delay 2m
 `
 
 const objectExamples = `# Short run: 2 buckets, 500 objects, full verify, no PVCs
@@ -419,6 +428,15 @@ const objectExamples = `# Short run: 2 buckets, 500 objects, full verify, no PVC
 ./odf-io-stress run object --config odf-io-stress.yaml --object-profile smoke
 ./odf-io-stress run object --config odf-io-stress.yaml \
   --object-image quay.io/my-org/odf-io-stress:dev
+
+# Fail the run if it degraded the Ceph cluster or restarted an ODF pod
+./odf-io-stress run object --health-gate
+
+# Fail the run if it stranded an RBD image, CephFS subvolume or omap key
+./odf-io-stress run object --leak-check
+
+# Both checks, with a longer confirmation window on a busy shared cluster
+./odf-io-stress run object --health-gate --leak-check --leak-confirm-delay 2m
 `
 
 const snapshotLifecycleExamples = `# Default snapshot lifecycle run (depth 1, 10 iterations)
@@ -453,6 +471,15 @@ const snapshotLifecycleExamples = `# Default snapshot lifecycle run (depth 1, 10
 
 # Specify results directory
 ./odf-io-stress run test snapshot-lifecycle --depth 4 --run-loop 10 --results-dir results/snapshot-lifecycle
+
+# Fail the run if it degraded the Ceph cluster or restarted an ODF pod
+./odf-io-stress run test snapshot-lifecycle --health-gate
+
+# Fail the run if it stranded an RBD image, CephFS subvolume or omap key
+./odf-io-stress run test snapshot-lifecycle --leak-check
+
+# Both checks, with a longer confirmation window on a busy shared cluster
+./odf-io-stress run test snapshot-lifecycle --health-gate --leak-check --leak-confirm-delay 2m
 `
 
 const cloneLifecycleExamples = `# Default clone lifecycle run (depth 1, 10 iterations)
@@ -487,6 +514,15 @@ const cloneLifecycleExamples = `# Default clone lifecycle run (depth 1, 10 itera
 
 # Specify results directory
 ./odf-io-stress run test clone-lifecycle --depth 4 --run-loop 10 --results-dir results/clone-lifecycle
+
+# Fail the run if it degraded the Ceph cluster or restarted an ODF pod
+./odf-io-stress run test clone-lifecycle --health-gate
+
+# Fail the run if it stranded an RBD image, CephFS subvolume or omap key
+./odf-io-stress run test clone-lifecycle --leak-check
+
+# Both checks, with a longer confirmation window on a busy shared cluster
+./odf-io-stress run test clone-lifecycle --health-gate --leak-check --leak-confirm-delay 2m
 `
 
 const snapshotInflightExamples = `# Default in-flight I/O snapshot test (Critical scenario)
@@ -497,6 +533,15 @@ const snapshotInflightExamples = `# Default in-flight I/O snapshot test (Critica
 
 # Preview manifests without creating resources
 ./odf-io-stress run test snapshot-inflight-io --count 2 --run-loop 1 --dry-run
+
+# Fail the run if it degraded the Ceph cluster or restarted an ODF pod
+./odf-io-stress run test snapshot-inflight-io --health-gate
+
+# Fail the run if it stranded an RBD image, CephFS subvolume or omap key
+./odf-io-stress run test snapshot-inflight-io --leak-check
+
+# Both checks, with a longer confirmation window on a busy shared cluster
+./odf-io-stress run test snapshot-inflight-io --health-gate --leak-check --leak-confirm-delay 2m
 `
 
 const cloneExpandExamples = `# Default clone with volume expansion test (High scenario)
@@ -507,6 +552,15 @@ const cloneExpandExamples = `# Default clone with volume expansion test (High sc
 
 # Preview manifests with expansion
 ./odf-io-stress run test clone-expand-lifecycle --depth 3 --expand-factor 2 --dry-run
+
+# Fail the run if it degraded the Ceph cluster or restarted an ODF pod
+./odf-io-stress run test clone-expand-lifecycle --health-gate
+
+# Fail the run if it stranded an RBD image, CephFS subvolume or omap key
+./odf-io-stress run test clone-expand-lifecycle --leak-check
+
+# Both checks, with a longer confirmation window on a busy shared cluster
+./odf-io-stress run test clone-expand-lifecycle --health-gate --leak-check --leak-confirm-delay 2m
 `
 
 const cloneFlattenExamples = `# Default parent deletion and asynchronous flattening stress (High scenario)
@@ -517,6 +571,15 @@ const cloneFlattenExamples = `# Default parent deletion and asynchronous flatten
 
 # Preview manifests
 ./odf-io-stress run test clone-flatten-stress --depth 3 --count 2 --dry-run
+
+# Fail the run if it degraded the Ceph cluster or restarted an ODF pod
+./odf-io-stress run test clone-flatten-stress --health-gate
+
+# Fail the run if it stranded an RBD image, CephFS subvolume or omap key
+./odf-io-stress run test clone-flatten-stress --leak-check
+
+# Both checks, with a longer confirmation window on a busy shared cluster
+./odf-io-stress run test clone-flatten-stress --health-gate --leak-check --leak-confirm-delay 2m
 `
 
 const snapshotForkExamples = `# Default snapshot fork divergence and branch isolation test (High scenario)
@@ -527,6 +590,15 @@ const snapshotForkExamples = `# Default snapshot fork divergence and branch isol
 
 # Preview manifests
 ./odf-io-stress run test snapshot-fork-lifecycle --count 2 --run-loop 1 --dry-run
+
+# Fail the run if it degraded the Ceph cluster or restarted an ODF pod
+./odf-io-stress run test snapshot-fork-lifecycle --health-gate
+
+# Fail the run if it stranded an RBD image, CephFS subvolume or omap key
+./odf-io-stress run test snapshot-fork-lifecycle --leak-check
+
+# Both checks, with a longer confirmation window on a busy shared cluster
+./odf-io-stress run test snapshot-fork-lifecycle --health-gate --leak-check --leak-confirm-delay 2m
 `
 
 const blockLifecycleExamples = `# Default raw block mode snapshot and clone lifecycle test (Medium scenario)
@@ -540,6 +612,15 @@ const blockLifecycleExamples = `# Default raw block mode snapshot and clone life
 
 # Preview manifests
 ./odf-io-stress run test block-lifecycle --depth 2 --count 2 --dry-run
+
+# Fail the run if it degraded the Ceph cluster or restarted an ODF pod
+./odf-io-stress run test block-lifecycle --health-gate
+
+# Fail the run if it stranded an RBD image, CephFS subvolume or omap key
+./odf-io-stress run test block-lifecycle --leak-check
+
+# Both checks, with a longer confirmation window on a busy shared cluster
+./odf-io-stress run test block-lifecycle --health-gate --leak-check --leak-confirm-delay 2m
 `
 
 const snapshotBurstExamples = `# Default snapshot burst and rate-limiting storm test (Medium scenario)
@@ -550,6 +631,15 @@ const snapshotBurstExamples = `# Default snapshot burst and rate-limiting storm 
 
 # Preview manifests
 ./odf-io-stress run test snapshot-burst-storm --count 2 --dry-run
+
+# Fail the run if it degraded the Ceph cluster or restarted an ODF pod
+./odf-io-stress run test snapshot-burst-storm --health-gate
+
+# Fail the run if it stranded an RBD image, CephFS subvolume or omap key
+./odf-io-stress run test snapshot-burst-storm --leak-check
+
+# Both checks, with a longer confirmation window on a busy shared cluster
+./odf-io-stress run test snapshot-burst-storm --health-gate --leak-check --leak-confirm-delay 2m
 `
 
 const cephfsRWXExamples = `# Default CephFS ReadWriteMany multi-pod snapshot and clone test (Medium scenario)
@@ -563,6 +653,15 @@ const cephfsRWXExamples = `# Default CephFS ReadWriteMany multi-pod snapshot and
 
 # Preview manifests
 ./odf-io-stress run test cephfs-rwx-lifecycle --count 2 --dry-run
+
+# Fail the run if it degraded the Ceph cluster or restarted an ODF pod
+./odf-io-stress run test cephfs-rwx-lifecycle --health-gate
+
+# Fail the run if it stranded an RBD image, CephFS subvolume or omap key
+./odf-io-stress run test cephfs-rwx-lifecycle --leak-check
+
+# Both checks, with a longer confirmation window on a busy shared cluster
+./odf-io-stress run test cephfs-rwx-lifecycle --health-gate --leak-check --leak-confirm-delay 2m
 `
 
 const blockSnapCloneIntegrityExamples = `# Default Block PVC snapshot-to-clone byte-level data integrity test with post-flatten verification (Critical scenario)
@@ -576,6 +675,15 @@ const blockSnapCloneIntegrityExamples = `# Default Block PVC snapshot-to-clone b
 
 # Preview manifests
 ./odf-io-stress run test block-snap-clone-integrity --count 2 --run-loop 1 --dry-run
+
+# Fail the run if it degraded the Ceph cluster or restarted an ODF pod
+./odf-io-stress run test block-snap-clone-integrity --health-gate
+
+# Fail the run if it stranded an RBD image, CephFS subvolume or omap key
+./odf-io-stress run test block-snap-clone-integrity --leak-check
+
+# Both checks, with a longer confirmation window on a busy shared cluster
+./odf-io-stress run test block-snap-clone-integrity --health-gate --leak-check --leak-confirm-delay 2m
 `
 
 const blockSnapshotIntegrityExamples = `# Default Block PVC snapshot byte-level data integrity test (Critical scenario)
@@ -589,6 +697,15 @@ const blockSnapshotIntegrityExamples = `# Default Block PVC snapshot byte-level 
 
 # Preview manifests
 ./odf-io-stress run test block-snapshot-integrity --count 2 --run-loop 1 --dry-run
+
+# Fail the run if it degraded the Ceph cluster or restarted an ODF pod
+./odf-io-stress run test block-snapshot-integrity --health-gate
+
+# Fail the run if it stranded an RBD image, CephFS subvolume or omap key
+./odf-io-stress run test block-snapshot-integrity --leak-check
+
+# Both checks, with a longer confirmation window on a busy shared cluster
+./odf-io-stress run test block-snapshot-integrity --health-gate --leak-check --leak-confirm-delay 2m
 `
 
 const blockCloneIntegrityExamples = `# Default Block PVC clone byte-level data integrity test (Critical scenario)
@@ -602,4 +719,13 @@ const blockCloneIntegrityExamples = `# Default Block PVC clone byte-level data i
 
 # Preview manifests
 ./odf-io-stress run test block-clone-integrity --count 2 --run-loop 1 --dry-run
+
+# Fail the run if it degraded the Ceph cluster or restarted an ODF pod
+./odf-io-stress run test block-clone-integrity --health-gate
+
+# Fail the run if it stranded an RBD image, CephFS subvolume or omap key
+./odf-io-stress run test block-clone-integrity --leak-check
+
+# Both checks, with a longer confirmation window on a busy shared cluster
+./odf-io-stress run test block-clone-integrity --health-gate --leak-check --leak-confirm-delay 2m
 `
