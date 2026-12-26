@@ -53,6 +53,8 @@ func RunTest(ctx context.Context, cfg *config.Config, testType, configPath strin
 		return finalize(os.Stdout, cfg.Cluster.ResultsDir, nil, fmt.Errorf("ensure namespace: %w", err), base)
 	}
 
+	probes := startProbes(ctx, cfg, client)
+
 	collector := report.NewCollector()
 	startTime := time.Now()
 	opts := base
@@ -89,6 +91,8 @@ func RunTest(ctx context.Context, cfg *config.Config, testType, configPath strin
 	default:
 		testErr = fmt.Errorf("unknown test type %q", testType)
 	}
+
+	opts.findings = probes.finish(ctx)
 
 	err = finalize(os.Stdout, cfg.Cluster.ResultsDir, collector.Results(), testErr, opts)
 	return err

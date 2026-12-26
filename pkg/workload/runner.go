@@ -39,6 +39,10 @@ func Run(ctx context.Context, cfg *config.Config, configPath, recipe string) err
 		return finalize(os.Stdout, cfg.Cluster.ResultsDir, nil, fmt.Errorf("create k8s client: %w", err), base)
 	}
 
+	// The probes bracket the workload so their findings describe what this
+	// run did to the cluster, not what it inherited.
+	probes := startProbes(ctx, cfg, client)
+
 	results, runErr, opts := execute(ctx, cfg, client, base)
 	if cfg.Tools.Object.Enabled {
 		if !cfg.Cluster.NoCleanup {
@@ -47,9 +51,15 @@ func Run(ctx context.Context, cfg *config.Config, configPath, recipe string) err
 				runErr = joinCleanup(runErr, cerr)
 			}
 		}
+		// Run the checks after cleanup so a teardown that strands a backend
+		// resource is caught.
+		opts.findings = probes.finish(ctx)
 		return finalize(os.Stdout, cfg.Cluster.ResultsDir, results, runErr, opts)
 	}
 
+	// The FIO path reports before cleaning up, so the checks run first and
+	// see the state the workload actually left.
+	opts.findings = probes.finish(ctx)
 	err = finalize(os.Stdout, cfg.Cluster.ResultsDir, results, runErr, opts)
 	if !cfg.Cluster.NoCleanup {
 		_ = cleanup(client, cfg)
