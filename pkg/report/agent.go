@@ -25,6 +25,11 @@ const (
 	ExitCleanup = ExitUsage
 	ExitInfra   = ExitCluster
 
+	// ExitHealth means the workload itself passed but a cluster health or
+	// backend leak check found something. It is reached only from ExitPass:
+	// a finding never downgrades a real job or cluster failure.
+	ExitHealth = 4
+
 	ClassHarness = "harness"
 	ClassStorage = "storage"
 	ClassUnknown = "unknown"
@@ -43,8 +48,11 @@ type AgentSummary struct {
 	Report        string         `json:"report,omitempty"`
 	Summary       Summary        `json:"summary"`
 	Failures      []FailureBrief `json:"failures"`
-	Error         string         `json:"error,omitempty"`
-	Options       *UsedOptions   `json:"options,omitempty"`
+	// Findings are cluster-level observations from the health gate and the
+	// backend leak check. Absent unless --health-gate or --leak-check ran.
+	Findings []Finding    `json:"findings,omitempty"`
+	Error    string       `json:"error,omitempty"`
+	Options  *UsedOptions `json:"options,omitempty"`
 }
 
 // UsedOptions is the effective run configuration. JSON names match long flag names.
