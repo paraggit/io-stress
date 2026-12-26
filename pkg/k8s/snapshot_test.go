@@ -42,9 +42,9 @@ func TestRBDImageNameFromHandle(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := rbdImageNameFromHandle(tc.handle, tc.prefix)
+			got := RBDImageNameFromHandle(tc.handle, tc.prefix)
 			if got != tc.want {
-				t.Errorf("rbdImageNameFromHandle(%q, %q) = %q, want %q", tc.handle, tc.prefix, got, tc.want)
+				t.Errorf("RBDImageNameFromHandle(%q, %q) = %q, want %q", tc.handle, tc.prefix, got, tc.want)
 			}
 		})
 	}

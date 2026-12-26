@@ -30,6 +30,22 @@ func ApplyChangedFlags(fs *pflag.FlagSet, cfg *Config) error {
 	get("kubeconfig", func() {
 		cfg.Cluster.Kubeconfig, err = fs.GetString("kubeconfig")
 	})
+	get("health-gate", func() {
+		cfg.Cluster.Checks.HealthGate, err = fs.GetBool("health-gate")
+	})
+	get("leak-check", func() {
+		cfg.Cluster.Checks.LeakCheck, err = fs.GetBool("leak-check")
+	})
+	get("ceph-tools-namespace", func() {
+		cfg.Cluster.Checks.ToolsNS, err = fs.GetString("ceph-tools-namespace")
+	})
+	get("leak-confirm-delay", func() {
+		var d time.Duration
+		d, err = fs.GetDuration("leak-confirm-delay")
+		if err == nil {
+			cfg.Cluster.Checks.ConfirmDelay = Duration(d)
+		}
+	})
 	get("num-pvc", func() {
 		var n int
 		n, err = fs.GetInt("num-pvc")

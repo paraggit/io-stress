@@ -169,10 +169,10 @@ func GetSnapshotImageName(ctx context.Context, c *Client, namespace, snapName st
 		return "", fmt.Errorf("VolumeSnapshotContent %s has no snapshotHandle", contentName)
 	}
 
-	return rbdImageNameFromHandle(handle, "csi-snap-"), nil
+	return RBDImageNameFromHandle(handle, "csi-snap-"), nil
 }
 
-// rbdImageNameFromHandle converts a ceph-csi volumeHandle / snapshotHandle to
+// RBDImageNameFromHandle converts a ceph-csi volumeHandle / snapshotHandle to
 // the RBD image name that rbd(1) expects.
 //
 // Two formats are in the wild:
@@ -186,7 +186,7 @@ func GetSnapshotImageName(ctx context.Context, c *Client, namespace, snapName st
 // The heuristic: if the handle contains "/" it is format 1.
 // Otherwise split by "-", take the last 5 dash-joined tokens (a UUID), and
 // prepend the given prefix.
-func rbdImageNameFromHandle(handle, prefix string) string {
+func RBDImageNameFromHandle(handle, prefix string) string {
 	// Format 1: "<pool>/<image>"
 	if idx := strings.LastIndex(handle, "/"); idx >= 0 {
 		return handle[idx+1:]

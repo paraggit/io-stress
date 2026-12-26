@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -56,6 +57,10 @@ type finalizeOpts struct {
 	start       time.Time
 	hasOptions  bool
 	options     report.UsedOptions
+	// findings are cluster-level observations from the health gate and the
+	// leak check. They can turn a pass into ExitHealth but never change the
+	// code of a run that already failed.
+	findings []report.Finding
 }
 
 // finalize writes report.json when requested, then writes the agent summary
@@ -94,6 +99,14 @@ func finalize(w io.Writer, dir string, results []report.JobResult, runErr error,
 		code = report.ExitCluster
 	}
 
+	// A finding only speaks when the workload itself had nothing to say. The
+	// headline of a run with failed jobs is the failed jobs; escalating a
+	// pass is the only move findings get.
+	if code == report.ExitPass && report.HasError(opts.findings) {
+		code = report.ExitHealth
+		runErr = fmt.Errorf("%d cluster health/leak finding(s)", countErrors(opts.findings))
+	}
+
 	reportWritten := false
 	if opts.writeReport && dir != "" {
 		end := time.Now()
@@ -127,8 +140,13 @@ func finalize(w io.Writer, dir string, results []report.JobResult, runErr error,
 		recorded := opts.options
 		agent.Options = &recorded
 	}
+	if len(opts.findings) > 0 {
+		agent.Findings = opts.findings
+		report.SortFindings(agent.Findings)
+	}
 	if opts.printHuman {
 		report.PrintSummary(results, opts.options.ObjectOnly)
+		report.WriteFindings(os.Stderr, opts.findings)
 	}
 	if dir != "" {
 		log.Printf("Results in %s", dir)
@@ -150,4 +168,15 @@ func EmitUsage(w io.Writer, err error) int {
 		log.Printf("warning: agent summary: %v", emitErr)
 	}
 	return report.ExitUsage
+}
+
+// countErrors is how many findings are severity error.
+func countErrors(findings []report.Finding) int {
+	n := 0
+	for _, f := range findings {
+		if f.Severity == report.SeverityError {
+			n++
+		}
+	}
+	return n
 }

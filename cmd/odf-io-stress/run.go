@@ -353,6 +353,30 @@ func addTestFlags(fs *pflag.FlagSet) {
 	if fs.Lookup("expand-factor") == nil {
 		fs.Int("expand-factor", def.Cluster.ExpandFactor, "PVC expand size multiplier for clone expansion testing")
 	}
+	addCheckFlags(fs)
+}
+
+// addCheckFlags registers the cluster-level oracles. They are shared by run
+// and run test, and both are off by default so an existing command line
+// behaves exactly as it did before.
+func addCheckFlags(fs *pflag.FlagSet) {
+	def := config.NewDefault()
+	if fs.Lookup("health-gate") == nil {
+		fs.Bool("health-gate", def.Cluster.Checks.HealthGate,
+			"Snapshot Ceph and ODF pod state before and after the run; fail a passing run that degraded the cluster")
+	}
+	if fs.Lookup("leak-check") == nil {
+		fs.Bool("leak-check", def.Cluster.Checks.LeakCheck,
+			"Reconcile RBD images, CephFS subvolumes and ceph-csi omap keys against Kubernetes; fail a passing run that leaked one")
+	}
+	if fs.Lookup("ceph-tools-namespace") == nil {
+		fs.String("ceph-tools-namespace", def.Cluster.Checks.ToolsNS,
+			"Namespace holding the rook-ceph-tools pod and the ODF components")
+	}
+	if fs.Lookup("leak-confirm-delay") == nil {
+		fs.Duration("leak-confirm-delay", def.Cluster.Checks.ConfirmDelay.Duration(),
+			"Gap between the leak check's two passes; an orphan must survive it to be reported")
+	}
 }
 
 func objectBackendArgs(cmd *cobra.Command, args []string) error {
@@ -512,6 +536,7 @@ func addRunFlags(fs *pflag.FlagSet, mode runFlagMode) {
 	fs.Bool("no-cleanup", def.Cluster.NoCleanup, "Skip resource cleanup on exit")
 	fs.Bool("dry-run", def.Cluster.DryRun, "Emit YAML manifests without creating resources")
 	fs.Int("max-parallel", def.Cluster.MaxParallelPods, "Max concurrent pods (0=unlimited)")
+	addCheckFlags(fs)
 
 	if fio {
 		fs.IntP("num-pvc", "n", def.Cluster.RBD.NumPVC, "Set both RBD and CephFS PVC counts")

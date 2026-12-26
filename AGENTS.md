@@ -32,6 +32,10 @@ After a run, `summary.json` field `options` is the effective set that was used. 
 - --max-parallel 0 means unlimited concurrent pods. --snapshot-class empty auto-selects the VolumeSnapshotClass.
 - --format is the FIO output format: json or normal.
 - tools.vdbench and tools.smallfiles in a config file are ignored.
+- --health-gate and --leak-check are off by default and apply to both `run` and `run test`. Both need the `rook-ceph-tools` pod in --ceph-tools-namespace; when it is absent each enabled check emits one `warn` finding and the run proceeds. Every toolbox command is bounded by a 2m timeout, so a cluster with no MON quorum produces a `probe-failed` warning rather than hanging the run.
+- --health-gate compares Ceph and ODF pod state from before the workload with after. Every rule is comparative: a HEALTH_WARN or a slow op that was already there is a `warn`, one that appeared during the run is an `error`. Pods in a terminal phase (Completed `rook-ceph-osd-prepare` and the like) are ignored, and a pod with no baseline entry is skipped. A baseline that could not be read emits a `probe-failed` warn and disables every comparative rule.
+- --leak-check reconciles `rbd ls`, `rbd trash ls`, `ceph fs subvolume ls` and the `csi.volumes.default` omap against every PV and VolumeSnapshotContent in the cluster. Omap keys are matched by request name (the PV name), which is what ceph-csi writes. PVs are selected by CSI driver *suffix* (`.rbd.csi.ceph.com`, `.cephfs.csi.ceph.com`), and the pool and filesystem come from the StorageClass `pool`/`fsName` parameters with the ODF naming convention as fallback. Both confirmation passes run after the workload, --leak-confirm-delay apart, and only an orphan present in both is reported; a third pass before the workload is the attribution baseline, and orphans already in it become one `leak-pre-existing` warn. When either Kubernetes inventory is unreadable, or CSI PVs exist but none match the expected drivers, the check reports `leak-probe-failed` and no orphans rather than accusing the whole backend.
+- The checks run after cleanup on an object run and before cleanup on a FIO run.
 - generate-config writes a sample config. -o - writes it to stdout. --force overwrites an existing file. It does not run a workload.
 - run fio runs the FIO suite. run object runs only the object workload: it sets RBD and CephFS PVC counts to 0, skips FIO stress and lifecycle, and is the only case where zero PVCs is valid. The backend word on run object is noobaa or rgw and defaults to noobaa when omitted. run fio --object runs the object workload in the same namespace as FIO, and --object-backend on that command selects noobaa or rgw. A bare run with no workload name still runs FIO, and --object / --object-only on a bare run still select the object workload. On run object, --object-backend must match the backend word when both are set. --object-resume requires an object-only run, --object-seed, and the --run-id of the run being resumed, and does not delete the namespace. --object-profile (smoke, standard, scale, large) applies before other explicit object flags. delete_mode both empties even-ordinal buckets and deletes odd-ordinal OBCs while they are still full; a single bucket uses obc-only. S3 calls run only in worker pods. A capability probe answer of NotImplemented, MethodNotAllowed, AccessDenied, HTTP 403, HTTP 405, or HTTP 501 skips that capability instead of failing the run. rgw discovers the StorageClass whose provisioner is openshift-storage.ceph.rook.io/bucket unless --object-storage-class is set; --object-provisioning=s3 is rejected for rgw; --object-obc-delete-timeout defaults to 10m.
 
@@ -102,6 +106,10 @@ After a run, `summary.json` field `options` is the effective set that was used. 
 | `--object-duration` | `0s` | Hold the write and read phases under load for this long; `0` walks the objects once. Must be less than `--object-phase-timeout`. Verify and delete never sustain, so the run still ends with one quiescent verification |
 | `--object-events` | `false` | Record every S3 call as NDJSON in `<results-dir>/object-events/<pod>.ndjson` |
 | `--object-event-sample` | `0` | Record 1 in N successful S3 calls; errors and retries are always recorded |
+| `--health-gate` | `false` | Snapshot Ceph and ODF pod state before and after the run; fail a passing run that degraded the cluster |
+| `--leak-check` | `false` | Reconcile RBD images, CephFS subvolumes and ceph-csi omap keys against Kubernetes; fail a passing run that leaked one |
+| `--ceph-tools-namespace` | `openshift-storage` | Namespace holding the `rook-ceph-tools` pod and the ODF components |
+| `--leak-confirm-delay` | `30s` | Gap between the leak check's two passes; an orphan must survive it to be reported |
 
 ## Recipes
 
@@ -139,10 +147,15 @@ Stdout of `run` is one JSON object. The same bytes are `summary.json` in the res
 | 1 | Run finished, one or more jobs failed | `summary.json` `failures`, then those jobs in `report.json` |
 | 2 | Bad config or usage | `error` in the JSON. No report. |
 | 3 | Cluster step failed before the run finished cleanly | `error` in the JSON. `summary.json` is written when the results directory exists. |
+| 4 | Workload passed but a cluster health or leak check failed | `findings` in `summary.json` |
 
 An object run uses the same numbers for two more outcomes. Exit 2 is also a cleanup failure after the object workload itself passed (stuck OBC finalizers or a namespace left behind); `summary.json` is written in that case. Exit 3 is also an infrastructure failure (`infra-fail`: the worker was OOMKilled, evicted, or exited without a final result). A skipped capability does not fail the run. A hidden `s3-worker` subcommand runs inside the worker pod; it is not part of `odf-io-stress options`.
 
 `failures[]` fields: `pod`, `job`, `storage`, `volumeMode`, `exitCode`, `durationSeconds`, `error`, `classification`.
+
+`findings[]` is present only when `--health-gate` or `--leak-check` ran. Fields: `kind`, `severity`, `summary`, `detail`, `count`. `severity` is `error` or `warn`. A finding never downgrades a failure: exit 4 is reached only from exit 0, so a run with failed jobs still exits 1 and still carries its findings. Only `severity: error` escalates; every probe failure (no `rook-ceph-tools` pod, an unreadable pool) is `warn`.
+
+`kind` values: `ceph-health`, `pg-not-clean`, `slow-ops`, `blocklist`, `osd-down`, `mon-quorum`, `pod-restart`, `pod-not-ready`, `probe-failed` (health gate); `leak-rbd-image`, `leak-subvolume`, `leak-omap-key`, `leak-rbd-trash`, `leak-pre-existing`, `leak-probe-failed` (leak check). `leak-rbd-trash`, `leak-pre-existing` and both `*probe-failed` kinds are always `warn`; the rest are `error` when attributable to this run.
 
 `classification`:
 

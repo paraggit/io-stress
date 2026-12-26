@@ -141,3 +141,55 @@ func TestFinalize_ClusterBeforeJobs(t *testing.T) {
 		t.Fatalf("report.json should not exist, stat err = %v", statErr)
 	}
 }
+
+func TestFinalizeEscalatesPassToExitHealth(t *testing.T) {
+	var b bytes.Buffer
+	err := finalize(&b, "", nil, nil, finalizeOpts{
+		findings: []report.Finding{{Kind: "leak-rbd-image", Severity: report.SeverityError, Summary: "1 orphan"}},
+	})
+	var exit *ExitError
+	if !errors.As(err, &exit) {
+		t.Fatalf("want ExitError, got %v", err)
+	}
+	if exit.Code != report.ExitHealth {
+		t.Errorf("Code = %d, want %d", exit.Code, report.ExitHealth)
+	}
+}
+
+func TestFinalizeWarningFindingsStillPass(t *testing.T) {
+	var b bytes.Buffer
+	if err := finalize(&b, "", nil, nil, finalizeOpts{
+		findings: []report.Finding{{Kind: "ceph-health", Severity: report.SeverityWarn, Summary: "pre-existing"}},
+	}); err != nil {
+		t.Errorf("warnings must not fail the run: %v", err)
+	}
+}
+
+func TestFinalizeNeverDowngradesARealFailure(t *testing.T) {
+	var b bytes.Buffer
+	results := []report.JobResult{{Pod: "p", Job: "j", Status: "fail", ExitCode: 1}}
+	err := finalize(&b, "", results, nil, finalizeOpts{
+		findings: []report.Finding{{Kind: "leak-rbd-image", Severity: report.SeverityError}},
+	})
+	var exit *ExitError
+	if !errors.As(err, &exit) {
+		t.Fatalf("want ExitError, got %v", err)
+	}
+	if exit.Code != report.ExitJobsFailed {
+		t.Errorf("Code = %d, want %d (job failure outranks a finding)", exit.Code, report.ExitJobsFailed)
+	}
+}
+
+func TestFinalizeEmitsFindingsInSummaryJSON(t *testing.T) {
+	var b bytes.Buffer
+	_ = finalize(&b, "", nil, nil, finalizeOpts{
+		findings: []report.Finding{{Kind: "slow-ops", Severity: report.SeverityError, Summary: "2 slow ops"}},
+	})
+	var got report.AgentSummary
+	if err := json.Unmarshal(b.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Findings) != 1 || got.Findings[0].Kind != "slow-ops" {
+		t.Errorf("Findings = %+v", got.Findings)
+	}
+}
