@@ -102,6 +102,10 @@ After a run, `summary.json` field `options` is the effective set that was used. 
 | `--object-duration` | `0s` | Hold the write and read phases under load for this long; `0` walks the objects once. Must be less than `--object-phase-timeout`. Verify and delete never sustain, so the run still ends with one quiescent verification |
 | `--object-events` | `false` | Record every S3 call as NDJSON in `<results-dir>/object-events/<pod>.ndjson` |
 | `--object-event-sample` | `0` | Record 1 in N successful S3 calls; errors and retries are always recorded |
+| `--health-gate` | `false` | Snapshot Ceph and ODF pod state before and after the run; fail a passing run that degraded the cluster |
+| `--leak-check` | `false` | Reconcile RBD images, CephFS subvolumes and ceph-csi omap keys against Kubernetes; fail a passing run that leaked one |
+| `--ceph-tools-namespace` | `openshift-storage` | Namespace holding the `rook-ceph-tools` pod and the ODF components |
+| `--leak-confirm-delay` | `30s` | Gap between the leak check's two passes; an orphan must survive it to be reported |
 
 ## Recipes
 

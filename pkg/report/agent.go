@@ -97,6 +97,11 @@ type UsedOptions struct {
 	Depth                int      `json:"depth,omitempty"`
 	RunLoop              int      `json:"run-loop,omitempty"`
 
+	HealthGate       bool   `json:"health-gate,omitempty"`
+	LeakCheck        bool   `json:"leak-check,omitempty"`
+	CephToolsNS      string `json:"ceph-tools-namespace,omitempty"`
+	LeakConfirmDelay string `json:"leak-confirm-delay,omitempty"`
+
 	Object                 bool   `json:"object,omitempty"`
 	ObjectOnly             bool   `json:"object-only,omitempty"`
 	ObjectBackend          string `json:"object-backend,omitempty"`
