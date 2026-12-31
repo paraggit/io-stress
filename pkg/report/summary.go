@@ -18,8 +18,12 @@ func writeSummary(w io.Writer, results []JobResult, objectOnly bool) {
 	s := ComputeSummary(results)
 	fmt.Fprintln(w, "=== RESULTS ===")
 	if !objectOnly {
-		fmt.Fprintf(w, "  Phase 1   - Total: %d  Passed: %d  Failed: %d  Skipped: %d\n",
+		fmt.Fprintf(w, "  Phase 1   - Total: %d  Passed: %d  Failed: %d  Skipped: %d",
 			s.Phase1.Total, s.Phase1.Passed, s.Phase1.Failed, s.Phase1.Skipped)
+		if s.Phase1.Infra > 0 {
+			fmt.Fprintf(w, "  Infra: %d", s.Phase1.Infra)
+		}
+		fmt.Fprintln(w)
 	}
 	if s.Lifecycle.Total > 0 {
 		fmt.Fprintf(w, "  Lifecycle - Total: %d  Passed: %d  Failed: %d  Skipped: %d",
@@ -37,6 +41,9 @@ func writeSummary(w io.Writer, results []JobResult, objectOnly bool) {
 			s.Total, s.Passed, s.Failed, s.Skipped)
 		if s.Slow > 0 {
 			fmt.Fprintf(w, "  Slow: %d", s.Slow)
+		}
+		if s.Infra > 0 {
+			fmt.Fprintf(w, "  Infra: %d", s.Infra)
 		}
 		fmt.Fprintln(w)
 	}

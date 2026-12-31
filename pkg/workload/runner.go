@@ -39,6 +39,10 @@ func Run(ctx context.Context, cfg *config.Config, configPath, recipe string) err
 		return finalize(os.Stdout, cfg.Cluster.ResultsDir, nil, fmt.Errorf("create k8s client: %w", err), base)
 	}
 
+	// The probes bracket the workload so their findings describe what this
+	// run did to the cluster, not what it inherited.
+	probes := startProbes(ctx, cfg, client)
+
 	results, runErr, opts := execute(ctx, cfg, client, base)
 	if cfg.Tools.Object.Enabled {
 		if !cfg.Cluster.NoCleanup {
@@ -47,9 +51,26 @@ func Run(ctx context.Context, cfg *config.Config, configPath, recipe string) err
 				runErr = joinCleanup(runErr, cerr)
 			}
 		}
+		// Run the checks after cleanup so a teardown that strands a backend
+		// resource is caught.
+		opts.findings = probes.finish(ctx)
 		return finalize(os.Stdout, cfg.Cluster.ResultsDir, results, runErr, opts)
 	}
 
+	// With --leak-check the FIO path cleans up first, so the leak passes see
+	// what teardown stranded. The health gate still runs before cleanup, while
+	// the workload's pods exist to be compared. The results are written after
+	// cleanup in that case, so they appear a cleanup plus two leak passes later.
+	if !cfg.Cluster.NoCleanup && probes.splitsAtCleanup() {
+		opts.findings = probes.finishHealth(ctx)
+		_ = cleanup(client, cfg)
+		opts.findings = append(opts.findings, probes.finishLeak(ctx)...)
+		return finalize(os.Stdout, cfg.Cluster.ResultsDir, results, runErr, opts)
+	}
+
+	// Otherwise the FIO path reports before cleaning up, so the checks run
+	// first and see the state the workload actually left.
+	opts.findings = probes.finish(ctx)
 	err = finalize(os.Stdout, cfg.Cluster.ResultsDir, results, runErr, opts)
 	if !cfg.Cluster.NoCleanup {
 		_ = cleanup(client, cfg)

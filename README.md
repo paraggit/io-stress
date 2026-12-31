@@ -334,6 +334,10 @@ Each suite entry is a pattern with `name`, optional `category`/`size`/`runtime`,
 | `--object-track-inflight` | `false` | Flag and count uploads that overlap another upload of the same key. Observes only; never serialises uploads |
 | `--object-events` | `false` | Record every S3 call as NDJSON under `<results-dir>/object-events/` |
 | `--object-event-sample` | `0` | Record 1 in N successful S3 calls. Errors and retries are always recorded |
+| `--health-gate` | `false` | Snapshot Ceph, ODF pod and Warning-event state before and after the run, and scrape operator errors; fail a passing run that degraded the cluster |
+| `--leak-check` | `false` | Reconcile RBD images, CephFS subvolumes and ceph-csi omap keys against Kubernetes; fail a passing run that leaked one |
+| `--ceph-tools-namespace` | `openshift-storage` | Namespace holding the `rook-ceph-tools` pod and the ODF components |
+| `--leak-confirm-delay` | `30s` | Gap between the leak check's two passes; an orphan must survive it to be reported |
 
 `generate-config` flags:
 
@@ -681,6 +685,8 @@ Those belong as future `tools.*` runners, not as `app_suites` entries.
 ## Test phases
 
 1. **FIO stress** — Unaligned IO, object-boundary writes, mixed block sizes, integrity checks, and backend-specific jobs (RBD block / CephFS filesystem, including RWX where applicable). With `--write-verify`, this phase is a single sequential write that verifies crc32c immediately after each IO (see below).
+
+   On filesystem volumes (CephFS, RBD-fs) a one-time `file-layout` write runs first, so the file is already `offset + size` bytes (`1G + 512` with the defaults) when the jobs start. Without it, the first read job found the file short and fio wrote the missing part before its timed run, which took 1 to 11 minutes on CephFS and was not counted in the job's runtime. The layout is logged as `File layout complete`, is not a counted job, and a failure only logs a warning.
 2. **Lifecycle storm** — PVC expand, clone, and snapshot/restore on a subset of pods (controlled by `--lifecycle-interval`). Before clone/snapshot, the source is sequentially seeded for later verify.
 3. **Data integrity verify** — FIO `verify_only` against clone and restored volumes, covering **exactly** the seeded extent.
 
@@ -905,8 +911,98 @@ You can test deep snapshot chains, clone chains, in-flight I/O crash-consistency
 | `verify: bad magic header 0, wanted acca` at offset 0 | Seed was random/`time_based` (or truncated) so the start of the device was never written |
 | `verify: bad header length 4096, wanted 262144` | Verify `--size`/`--bs` larger than the sequential seed; leftover phase-1 4 KiB headers |
 | `crc32c: verify failed` on Block only | Verify walked past the seeded extent into mixed phase-1 data |
+| `open state file: Permission denied` / `open verify buf file: Permission denied` after a verify failure | Not the cause of the failure. fio writes its state and `verify_dump` files to its working directory, which the non-root pod cannot write. Verify jobs now pass `--aux-path=/tmp`, so the bad blocks are dumped and the state file is written |
 
 If `integrity-seed` reports pass but `phase3-verify` fails on Block, check that seed `write.io_bytes >= seed_size` and that both jobs share `bs`/`size`.
+
+## Cluster health and leak checks
+
+Every suite above answers "did the workload succeed?". Neither answers "and what did it do to the cluster?" — a run can pass while leaving Ceph in `HEALTH_WARN`, while a CSI pod crash-looped, or while the provisioner stranded an RBD image that nothing will ever reclaim.
+
+Two optional checks close that gap. Both are off by default, both need the `rook-ceph-tools` pod and cluster-wide read access, and neither changes what the workload does.
+
+```bash
+# Fail the run if the suite damaged the cluster or leaked a backend resource
+./odf-io-stress run test block-snap-clone-integrity --health-gate --leak-check
+
+# Longer confirmation window on a busy shared cluster
+./odf-io-stress run fio --leak-check --leak-confirm-delay 2m
+
+# The toolbox lives somewhere other than openshift-storage
+./odf-io-stress run fio --health-gate --ceph-tools-namespace rook-ceph
+```
+
+### `--health-gate`
+
+Takes a snapshot of `ceph status`, `ceph osd blocklist ls`, every pod in the tools namespace, and its Warning events before the workload starts, takes another when it finishes, and reports the difference.
+
+The comparison is deliberately asymmetric, because the run is only answerable for damage it caused:
+
+| Observation | Result |
+|---|---|
+| `HEALTH_OK` → `HEALTH_WARN` during the run | error |
+| `HEALTH_WARN` before *and* after | warning — pre-existing, not this run's doing |
+| `HEALTH_ERR` after | error, regardless of the baseline |
+| More PGs not `active+clean` than at the start | error |
+| More `slow ops` than at the start | error |
+| More blocklisted clients, fewer OSDs up, or fewer MONs in quorum | error |
+| An ODF pod's restart count went up during the run | error |
+| An ODF pod went from Ready to not-Ready during the run | error |
+| A new `Warning` event in the tools namespace with reason `OOMKilling`, `Evicted` or `BackOff` | error |
+| Any other new `Warning` event in the tools namespace | warning |
+| An ODF operator (`rook-ceph-operator`, `ocs-operator`, `odf-operator`, `noobaa-operator`) logged error lines during the run | warning |
+| The baseline could not be read | warning, and every comparative rule above is skipped |
+
+**Events** are compared by UID and count: an event is the run's if it did not exist at the baseline or its count went up. The rule is skipped when the baseline event list could not be read, so a failed read never attributes the cluster's existing events to the run.
+
+**Operator logs** are read from the baseline snapshot time forward, capped at 8 MiB per container, with `kube-rbac-proxy` sidecars skipped. Repeats are grouped into one line with a count, and optimistic-concurrency conflicts (`the object has been modified`) are dropped. Operators log transient errors while they converge, so these are always a warning — a lead to read, never a reason to fail the run. No baseline means no scrape.
+
+Every rule is comparative, and a pod with no baseline entry is skipped entirely. An ODF cluster that has been up for weeks has pods with large lifetime restart counts and components that were already unhealthy; none of that is the run's doing. Pods in a terminal phase are ignored for the same reason — `openshift-storage` always holds Completed `rook-ceph-osd-prepare` Job pods, and a Succeeded pod reports `Ready=False` forever.
+
+### `--leak-check`
+
+Lists what Ceph actually holds — `rbd ls` and `rbd trash ls` per pool, `ceph fs subvolume ls` in the `csi` group, `ceph fs subvolume snapshot ls` for each subvolume, and the `csi.volumes.default` and `csi.snaps.default` omaps — and reconciles it against every PV and VolumeSnapshotContent in the cluster. A backend object with no Kubernetes object owning it is storage nobody will reclaim.
+
+**Sharded journal.** Current ceph-csi shards its RBD journal across numbered objects (`csi.volumes.default.0` … `.N`, `csi.snaps.default.2`, created lazily) and never creates the unsharded name, so listing `csi.volumes.default` fails with `No such file or directory` and the omap checks cover nothing. The check lists the pool's `csi.(volumes|snaps).default[.N]` objects, reads each, and merges the shards. A pool with no journal objects is not an error; a pool that cannot be listed is a `leak-probe-failed` warning. Confirmed on an ODF 5 cluster, where the journal had 11 volume shards and 2 snapshot shards.
+
+**`-temp` images.** ceph-csi parents every clone and snapshot restore on a `<image>-temp` image, which lives as long as that clone does. A `-temp` image whose `<image>` still has a PV is accounted for. One whose `<image>` has no PV is a real leak.
+
+**RADOS namespace.** ceph-csi can keep its RBD journal in a RADOS namespace rather than the pool's default one. The check reads `clusterID` from the RBD StorageClass, looks up `rbd.radosNamespace` for it in the `ceph-csi-config` ConfigMap, and passes it to `rados` as `-N`. It logs `leak check: ceph-csi RBD journal is in RADOS namespace "<ns>"` when it finds one. Without it `rados listomapkeys` fails with `No such file or directory`, which shows as two `leak-probe-failed` warnings and means the omap checks covered nothing. If the ConfigMap is unreadable or names no namespace, the default is used.
+
+**When it runs.** On `run test` and `run object` the check runs after the workload as before. On `run fio` with `--leak-check` it runs **after cleanup**, so it sees what deleting the PVCs, snapshots and clones left behind. That is the classic leak, and it is invisible while those objects still exist. `--health-gate` still runs before cleanup, while the workload's pods exist to compare. With `--leak-check`, `summary.json` is therefore written after cleanup plus two leak passes. With `--no-cleanup` there is no teardown to inspect, so the leak passes run before the results are written.
+
+The scope is cluster-wide on purpose: an image is only an orphan if *no* PV anywhere claims it, and a namespace-scoped view would report every other tenant's volumes as leaks. For the same reason PVs belonging to other CSI drivers are counted and skipped, never reconciled.
+
+**Why two passes.** On a shared cluster another run is creating and binding volumes continuously, and an image observed between its `rbd create` and its PV write is not a leak. An orphan therefore has to appear in both passes, `--leak-confirm-delay` apart, before it is reported. That trades a little sensitivity for a check that does not cry wolf — and a leak check nobody trusts is worse than no leak check. Raise the delay on a busy cluster.
+
+**Both confirmation passes run after the workload.** A pass taken before it cannot contain an object the run went on to strand, so pairing a pre-run pass with a post-run one would suppress exactly the leaks the check exists to find.
+
+**A third pass runs before the workload, as a baseline.** Orphans already present there are reported as one `leak-pre-existing` **warning** rather than errors — the same attribution rule the health gate applies to a pre-existing `HEALTH_WARN`. Only an orphan this run created fails it.
+
+**What never fails the run on its own:** an `rbd trash` entry, because an image is in the trash precisely *because* its PV is gone and ceph-csi purges asynchronously; those are `warn`. Neither does a probe that could not run — a missing toolbox, an unreadable pool, a PV list the run lacks RBAC for, or a CSI driver set that matched nothing. In every one of those cases the check reports that it could not run rather than guessing, because an absent Kubernetes inventory would otherwise read as "Kubernetes owns nothing" and accuse the entire backend.
+
+**Snapshots.** RBD needs no separate listing: ceph-csi backs every VolumeSnapshot with a `csi-snap-<uuid>` image, which `rbd ls` already returns, so an orphaned one is caught alongside volumes. CephFS does need one — a snapshot is not a subvolume, so `ceph fs subvolume ls` cannot see it. There is no bulk form of that command, so snapshots are listed per subvolume at one exec each; the cost is bounded by the subvolume count.
+
+Keys in the `csi.snaps.default` journal are matched against VolumeSnapshotContents by uid, since csi-snapshotter names the CSI request `snapshot-<uid>` while the content object is `snapcontent-<uid>`. That prefix pairing is inferred from ceph-csi's layout rather than confirmed against a live cluster, so an unmatched journal key is reported as a **warning** — a lead to follow, not a reason to fail a run. The other snapshot kinds are errors.
+
+The pool and filesystem come from the StorageClass's own `pool` / `fsName` parameters, falling back to the ODF default naming when they cannot be read.
+
+### Reading the result
+
+Findings appear as `findings[]` in `summary.json` and as a `=== FINDINGS ===` block on stderr. Each has `kind`, `severity`, `summary`, and usually `detail` and `count`.
+
+A finding never downgrades a failure: a run with failed jobs still exits 1. Only `severity: error` on an otherwise-passing run produces the new exit code 4. A missing toolbox, an unreadable pool, or any other probe failure is a `warning` — losing the oracle must not cost you the workload result.
+
+```bash
+# Just the errors
+jq -r '.findings[]? | select(.severity=="error") | "\(.kind)\t\(.summary)"' results/run/summary-*.json
+
+# New Warning events and operator error lines seen during the run
+jq -r '.findings[]? | select(.kind=="k8s-event" or .kind=="operator-errors") | "\(.severity)\t\(.summary)\t\(.detail)"' results/run/summary-*.json
+
+# What leaked, with names
+jq -r '.findings[]? | select(.kind|startswith("leak-")) | .detail' results/run/summary-*.json
+```
 
 ## Results
 
@@ -918,9 +1014,9 @@ Per-run output is written under `results/<timestamp>/`, or under `--results-dir`
 
 Stdout is that same `summary.json` object. Logs and the human `=== RESULTS ===` block go to stderr. `--dry-run` still prints YAML manifests on stdout and does not write a summary.
 
-Exit status: `0` pass, `1` the run finished and at least one job failed, `2` bad config or usage, `3` the cluster step failed before jobs finished. A non-zero exit sets the JSON `error` field (`N job(s) failed` on exit 1). `failures[].classification` is `harness` (known verify false positive), `storage`, or `unknown`. `failures[].durationSeconds` is seconds; `report.json` `duration` remains a Go duration in nanoseconds.
+Exit status: `0` pass, `1` the run finished and at least one job failed, `2` bad config or usage, `3` the cluster step failed before jobs finished, `4` the workload passed but `--health-gate` or `--leak-check` found something. A non-zero exit sets the JSON `error` field (`N job(s) failed` on exit 1). `failures[].classification` is `harness` (known verify false positive), `storage`, or `unknown`. `failures[].durationSeconds` is seconds; `report.json` `duration` remains a Go duration in nanoseconds.
 
-On an object run, exit 2 is also a cleanup failure after the workload passed (stuck OBC finalizers; the report is still written) and exit 3 is also an infrastructure failure (`infra-fail`, classification `infra`). Those two classifications are `cleanup` and `infra`. A capability the cluster does not implement is `skip`, not a failure. An object-only run leaves `phase1`, `lifecycle`, and the FIO and volume flags out of `summary.json`. The human results block for that run is the object lines only.
+On an object run, exit 2 is also a cleanup failure after the workload passed (stuck OBC finalizers; the report is still written) and exit 3 is also an infrastructure failure (`infra-fail`, classification `infra`). Those two classifications are `cleanup` and `infra`. A capability the cluster does not implement is `skip`, not a failure. An object-only run leaves `phase1`, `lifecycle`, and the FIO and volume flags out of `summary.json`. The human results block for that run is the object lines only. On a FIO run a job whose exec session exits 0 with no output is also an `infra-fail` (classification `infra`, exit 3, shown as `Infra: N` in the results block). fio always prints a report, so empty output means the connection to the pod ended before fio finished, and counting it as a pass would hide a job that never completed.
 
 The `results/` directory is gitignored.
 

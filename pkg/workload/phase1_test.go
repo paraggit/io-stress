@@ -2,7 +2,10 @@ package workload
 
 import (
 	"encoding/json"
+	"errors"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestFioOutputRaw_JSON(t *testing.T) {
@@ -44,5 +47,35 @@ func TestFioOutputRaw_NormalText(t *testing.T) {
 	}
 	if !json.Valid(b) {
 		t.Fatalf("report fragment invalid: %s", b)
+	}
+}
+
+func TestClassifyFIOExec(t *testing.T) {
+	out := []byte(`{"jobs":[]}`)
+	cases := []struct {
+		name     string
+		stdout   []byte
+		stderr   []byte
+		exit     int
+		err      error
+		want     string
+		wantText string
+	}{
+		{"fio report", out, nil, 0, nil, "pass", ""},
+		{"non-zero exit", nil, []byte("verify failed"), 1, nil, "fail", "verify failed"},
+		{"exec error", nil, []byte("x"), -1, errors.New("stream reset"), "fail", "stream reset"},
+		// The regression: exit 0 and nothing on stdout used to count as a pass.
+		{"exit 0, no output", nil, nil, 0, nil, "infra-fail", "no output"},
+		{"exit 0, whitespace only", []byte(" \n"), nil, 0, nil, "infra-fail", "no output"},
+		{"exit 0, no output, stderr kept", nil, []byte("oops"), 0, nil, "infra-fail", "stderr: oops"},
+	}
+	for _, c := range cases {
+		got, msg := classifyFIOExec(c.stdout, c.stderr, c.exit, c.err, 45*time.Second)
+		if got != c.want {
+			t.Errorf("%s: status = %q, want %q", c.name, got, c.want)
+		}
+		if !strings.Contains(msg, c.wantText) {
+			t.Errorf("%s: error %q should contain %q", c.name, msg, c.wantText)
+		}
 	}
 }

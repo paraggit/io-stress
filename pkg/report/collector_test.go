@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -149,5 +150,17 @@ func TestWriteJobFile(t *testing.T) {
 	path := filepath.Join(dir, "rbd-pod-1-unaligned-direct.json")
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("job file not created: %v", err)
+	}
+}
+
+func TestWriteSummaryShowsFIOInfraFailures(t *testing.T) {
+	var b strings.Builder
+	writeSummary(&b, []JobResult{
+		{Job: "a", Category: "stress", Status: "pass"},
+		{Job: "b", Category: "stress", Status: "infra-fail"},
+	}, false)
+	got := b.String()
+	if strings.Count(got, "Infra: 1") != 2 { // phase 1 line and combined line
+		t.Errorf("want Infra on the Phase 1 and Combined lines, got:\n%s", got)
 	}
 }

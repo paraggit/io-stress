@@ -2,6 +2,7 @@ package fio
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/red-hat-storage/odf-io-stress/pkg/config"
 )
@@ -153,6 +154,13 @@ func ExpandVerifyBlockJob(cfg *config.Config, originalSize, expandedSize string,
 	}, nil
 }
 
+// auxPath is where fio keeps the files it writes beside a verify job: the
+// verify state file and the verify_dump output. By default it uses the working
+// directory, which the non-root fio pod cannot write to, so a verify failure
+// ended in "open state file: Permission denied" and the bad blocks were never
+// dumped. /tmp is writable under the restricted security context.
+const auxPath = "/tmp"
+
 func BuildArgs(j Job, target string, outputFormat string) []string {
 	filename := target
 	if j.Filename != "" {
@@ -164,7 +172,22 @@ func BuildArgs(j Job, target string, outputFormat string) []string {
 		fmt.Sprintf("--output-format=%s", outputFormat),
 	}
 	args = append(args, j.Args...)
+	// Only verify jobs write those files, so only they get the option. A fio
+	// build that lacks --aux-path therefore cannot affect the other jobs.
+	if verifies(j.Args) {
+		args = append(args, "--aux-path="+auxPath)
+	}
 	return args
+}
+
+// verifies reports whether any argument turns on data verification.
+func verifies(args []string) bool {
+	for _, a := range args {
+		if strings.HasPrefix(a, "--verify=") && a != "--verify=0" {
+			return true
+		}
+	}
+	return false
 }
 
 func JobsForVolume(storageType string, volumeMode string, cfg *config.Config) []Job {

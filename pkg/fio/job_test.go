@@ -394,3 +394,22 @@ func TestBuildArgs(t *testing.T) {
 		t.Error("missing --rw arg")
 	}
 }
+
+// A verify failure used to end in "open state file: Permission denied": fio
+// writes its state and dump files to the working directory by default, which
+// the non-root pod cannot write to.
+func TestBuildArgsPointsVerifyJobsAtAWritableAuxPath(t *testing.T) {
+	verify := Job{Name: "v", Args: []string{"--rw=write", "--verify=crc32c"}}
+	if !containsArg(BuildArgs(verify, "/mnt/data/fio.dat", "json"), "--aux-path=/tmp") {
+		t.Error("verify job must set --aux-path")
+	}
+	for name, j := range map[string]Job{
+		"no verify":   {Name: "p", Args: []string{"--rw=randwrite"}},
+		"verify=0":    {Name: "z", Args: []string{"--verify=0"}},
+		"do_verify=0": {Name: "d", Args: []string{"--do_verify=0"}},
+	} {
+		if containsArg(BuildArgs(j, "/mnt/data/fio.dat", "json"), "--aux-path=/tmp") {
+			t.Errorf("%s: must not set --aux-path", name)
+		}
+	}
+}
