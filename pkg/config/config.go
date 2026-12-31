@@ -47,6 +47,8 @@ type Cluster struct {
 	RunLoop              int      `yaml:"run_loop,omitempty" json:"run_loop,omitempty"`
 	Count                int      `yaml:"count,omitempty" json:"count,omitempty"`
 	Checks               Checks   `yaml:"checks" json:"checks"`
+	// Sensitive configures the check-sensitive-info-leak test only.
+	Sensitive Sensitive `yaml:"sensitive" json:"sensitive"`
 }
 
 // Checks turns on the cluster-level oracles that run around a workload rather
@@ -137,6 +139,9 @@ func NewDefault() *Config {
 			Checks: Checks{
 				ToolsNS:      "openshift-storage",
 				ConfirmDelay: Duration(30 * time.Second),
+			},
+			Sensitive: Sensitive{
+				MaxLogBytes: DefaultSensitiveMaxLogBytes,
 			},
 		},
 		Tools: Tools{

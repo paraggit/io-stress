@@ -61,6 +61,10 @@ type finalizeOpts struct {
 	// leak check. They can turn a pass into ExitHealth but never change the
 	// code of a run that already failed.
 	findings []report.Finding
+	// sensitiveScan is the result of check-sensitive-info-leak. It replaces
+	// the volume summary block and is carried into report.json and the
+	// agent summary.
+	sensitiveScan *report.SensitiveScan
 }
 
 // finalize writes report.json when requested, then writes the agent summary
@@ -120,6 +124,8 @@ func finalize(w io.Writer, dir string, results []report.JobResult, runErr error,
 			EndTime:   end,
 			Results:   results,
 			Summary:   counts,
+
+			SensitiveScan: opts.sensitiveScan,
 		}
 		if err := report.WriteJSON(dir, rpt); err != nil {
 			log.Printf("warning: failed to write report: %v", err)
@@ -144,8 +150,13 @@ func finalize(w io.Writer, dir string, results []report.JobResult, runErr error,
 		agent.Findings = opts.findings
 		report.SortFindings(agent.Findings)
 	}
+	agent.SensitiveScan = opts.sensitiveScan
 	if opts.printHuman {
-		report.PrintSummary(results, opts.options.ObjectOnly)
+		if opts.sensitiveScan != nil {
+			report.WriteSensitiveScan(os.Stderr, opts.sensitiveScan)
+		} else {
+			report.PrintSummary(results, opts.options.ObjectOnly)
+		}
 		report.WriteFindings(os.Stderr, opts.findings)
 	}
 	if dir != "" {

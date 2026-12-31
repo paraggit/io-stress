@@ -49,6 +49,12 @@ func ApplyChangedFlags(fs *pflag.FlagSet, cfg *Config) error {
 			cfg.Cluster.Checks.ConfirmDelay = Duration(d)
 		}
 	})
+	get("sensitive-patterns-file", func() {
+		cfg.Cluster.Sensitive.PatternsFile, err = fs.GetString("sensitive-patterns-file")
+	})
+	get("sensitive-max-log-bytes", func() {
+		cfg.Cluster.Sensitive.MaxLogBytes, err = fs.GetInt64("sensitive-max-log-bytes")
+	})
 	get("num-pvc", func() {
 		var n int
 		n, err = fs.GetInt("num-pvc")
