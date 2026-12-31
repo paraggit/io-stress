@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"golang.org/x/sync/errgroup"
 	corev1 "k8s.io/api/core/v1"
@@ -19,8 +21,13 @@ import (
 	"github.com/red-hat-storage/odf-io-stress/pkg/report"
 )
 
-// scanConcurrency bounds how many container logs are read at once.
-const scanConcurrency = 8
+const (
+	// scanConcurrency bounds how many container log streams are read at once.
+	scanConcurrency = 16
+	// defaultStreamTimeout bounds a single container log fetch so one stalled
+	// kubelet stream cannot hang the entire collection.
+	defaultStreamTimeout = 60 * time.Second
+)
 
 // LogFetcher opens one container log. previous selects the log of the
 // container's last terminated instance. limit > 0 asks the server to stop
@@ -49,8 +56,11 @@ type Options struct {
 	// before analysis. If empty in ScanNamespace, a temporary directory is created.
 	LogDir string
 	// Concurrency bounds how many pod/container log streams are fetched at
-	// once. Values <= 0 default to scanConcurrency (8).
+	// once. Values <= 0 default to scanConcurrency (16).
 	Concurrency int
+	// StreamTimeout bounds how long a single container log stream fetch may
+	// take. Values <= 0 default to defaultStreamTimeout (60s).
+	StreamTimeout time.Duration
 }
 
 // CollectedStream holds the raw log bytes fetched from one container log
@@ -208,18 +218,34 @@ func CollectNamespaceLogs(ctx context.Context, c *k8s.Client, opts Options) (*Co
 		}
 	}
 
+	streamTimeout := opts.StreamTimeout
+	if streamTimeout <= 0 {
+		streamTimeout = defaultStreamTimeout
+	}
+	if len(tasks) > 0 {
+		log.Printf("Collecting logs from %d stream(s) across %d pod(s) in %s (concurrency=%d)...",
+			len(tasks), collected.PodsTotal, opts.Namespace, concurrency)
+	}
+
 	taskResults := make([]taskResult, len(tasks))
+	var completed atomic.Int64
 	var wg errgroup.Group
 	wg.SetLimit(concurrency)
 	for i, task := range tasks {
 		wg.Go(func() error {
 			ref := refs[task.refIdx]
-			s, reason := fetchLogStream(ctx, opts, ref, task.previous, task.source, limit)
+			streamCtx, cancel := context.WithTimeout(ctx, streamTimeout)
+			s, reason := fetchLogStream(streamCtx, opts, ref, task.previous, task.source, limit)
+			cancel()
 			var sk *report.SensitiveSkip
 			if reason != "" && (!task.previous || !strings.HasPrefix(reason, "no ")) {
 				sk = &report.SensitiveSkip{Pod: ref.pod, Container: ref.name, Reason: reason}
 			}
 			taskResults[i] = taskResult{stream: s, skipped: sk}
+			done := completed.Add(1)
+			if len(tasks) >= 20 && done%20 == 0 {
+				log.Printf("Collected %d/%d log stream(s)...", done, len(tasks))
+			}
 			return nil
 		})
 	}
