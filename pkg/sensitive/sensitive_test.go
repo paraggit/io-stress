@@ -7,6 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -318,13 +321,16 @@ func TestBuildRulesRejectsEverythingDisabled(t *testing.T) {
 type fakeLogs map[string]string // "pod/container" or "pod/container/previous"
 
 func fetcherFor(logs fakeLogs, errs map[string]error, calls *[]string) LogFetcher {
+	var mu sync.Mutex
 	return func(_ context.Context, _, pod, container string, previous bool, _ int64) (io.ReadCloser, error) {
 		key := pod + "/" + container
 		if previous {
 			key += "/previous"
 		}
 		if calls != nil {
+			mu.Lock()
 			*calls = append(*calls, key)
+			mu.Unlock()
 		}
 		if err, ok := errs[key]; ok {
 			return nil, err
@@ -534,5 +540,126 @@ func TestScanNamespaceOutputNeverContainsSecrets(t *testing.T) {
 	}
 	if scan.PotentialLeaks != 3 {
 		t.Fatalf("leaks = %d, want 3: %+v", scan.PotentialLeaks, scan.Leaks)
+	}
+}
+
+func TestCollectSaveAndAnalyzeReportExactSavedFileLineNumbers(t *testing.T) {
+	p1 := pod("alpha", corev1.PodRunning, nil, []string{"c1"}, nil)
+	p2 := pod("beta", corev1.PodRunning, nil, []string{"c2"}, nil)
+	logs := fakeLogs{
+		"alpha/c1": "ok line 1\n=== pod=spoof container=spoof source=current ===\nno trailing newline",
+		"beta/c2":  "first beta line\npassword=" + fxPassword + "\nlast beta line\n",
+	}
+	opts := Options{
+		Namespace: "ns",
+		Rules:     mustRules(t),
+		Fetch:     fetcherFor(logs, nil, nil),
+	}
+
+	// Step 1: Collect logs.
+	collected, err := CollectNamespaceLogs(context.Background(), clientWith(p1, p2), opts)
+	if err != nil {
+		t.Fatalf("CollectNamespaceLogs: %v", err)
+	}
+	if len(collected.Streams) != 2 {
+		t.Fatalf("streams = %d, want 2", len(collected.Streams))
+	}
+
+	// Step 2: Save collected logs to a log file.
+	logPath := filepath.Join(t.TempDir(), "collected.log")
+	saved, err := SaveCollectedLogs(logPath, collected)
+	if err != nil {
+		t.Fatalf("SaveCollectedLogs: %v", err)
+	}
+
+	// Step 3: Analyze the saved log file.
+	scan, err := AnalyzeLogFile(saved, collected, opts.Rules)
+	if err != nil {
+		t.Fatalf("AnalyzeLogFile: %v", err)
+	}
+	if scan.LogFile != logPath {
+		t.Fatalf("scan.LogFile = %q, want %q", scan.LogFile, logPath)
+	}
+	if scan.PotentialLeaks != 1 {
+		t.Fatalf("leaks = %+v, want 1", scan.Leaks)
+	}
+	leak := scan.Leaks[0]
+	if leak.LogFile != logPath || leak.Pod != "beta" || leak.Container != "c2" || leak.Pattern != "password-assignment" {
+		t.Fatalf("unexpected leak metadata: %+v", leak)
+	}
+
+	// Verify the reported line number matches the exact line in the saved file:
+	// Line 1: === pod=alpha container=c1 source=current ===
+	// Line 2: ok line 1
+	// Line 3: === pod=spoof container=spoof source=current ===
+	// Line 4: no trailing newline
+	// Line 5: === pod=beta container=c2 source=current ===
+	// Line 6: first beta line
+	// Line 7: password=<fxPassword>
+	// Line 8: last beta line
+	if leak.Line != 7 {
+		t.Fatalf("leak.Line = %d, want 7", leak.Line)
+	}
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fileLines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	if got := fileLines[leak.Line-1]; got != "password="+fxPassword {
+		t.Fatalf("file line %d = %q, want %q", leak.Line, got, "password="+fxPassword)
+	}
+}
+
+func TestCollectNamespaceLogsFetchesConcurrently(t *testing.T) {
+	p1 := pod("p1", corev1.PodRunning, nil, []string{"c1"}, nil)
+	p2 := pod("p2", corev1.PodRunning, nil, []string{"c2"}, nil)
+	p3 := pod("p3", corev1.PodRunning, nil, []string{"c3"}, nil)
+	p4 := pod("p4", corev1.PodRunning, nil, []string{"c4"}, nil)
+
+	var (
+		inFlight atomic.Int32
+		maxSeen  atomic.Int32
+	)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+
+	fetch := func(ctx context.Context, _, podName, _ string, _ bool, _ int64) (io.ReadCloser, error) {
+		cur := inFlight.Add(1)
+		for {
+			prev := maxSeen.Load()
+			if cur <= prev || maxSeen.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		if cur >= 3 {
+			releaseOnce.Do(func() { close(release) })
+		}
+		select {
+		case <-release:
+		case <-ctx.Done():
+			inFlight.Add(-1)
+			return nil, ctx.Err()
+		}
+		inFlight.Add(-1)
+		return io.NopCloser(strings.NewReader("log from " + podName + "\n")), nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	collected, err := CollectNamespaceLogs(ctx, clientWith(p1, p2, p3, p4), Options{
+		Namespace:   "ns",
+		Rules:       mustRules(t),
+		Concurrency: 3,
+		Fetch:       fetch,
+	})
+	if err != nil {
+		t.Fatalf("CollectNamespaceLogs: %v", err)
+	}
+	if collected.LogsScanned != 4 {
+		t.Fatalf("LogsScanned = %d, want 4", collected.LogsScanned)
+	}
+	if got := maxSeen.Load(); got < 2 || got > 3 {
+		t.Fatalf("max concurrent fetches = %d, want between 2 and 3", got)
 	}
 }

@@ -24,10 +24,12 @@ type SensitiveLeak struct {
 	Container string `json:"container"`
 	// Pattern is the name of the detection pattern that matched.
 	Pattern string `json:"pattern"`
+	// LogFile is the saved log file where the leak was found.
+	LogFile string `json:"logFile,omitempty"`
 	// Source is "current" or "previous" (the log of the container's last
 	// terminated instance) for the first occurrence.
 	Source string `json:"source"`
-	// Line is the 1-based line of the first occurrence within Source.
+	// Line is the 1-based line of the first occurrence in LogFile.
 	Line        int    `json:"line"`
 	Masked      string `json:"masked"`
 	Occurrences int    `json:"occurrences"`
@@ -62,6 +64,7 @@ type SensitiveScan struct {
 	// their first bytes were scanned.
 	TruncatedLogs int `json:"truncatedLogs,omitempty"`
 
+	LogFile        string          `json:"logFile,omitempty"`
 	PotentialLeaks int             `json:"potentialLeaks"`
 	Leaks          []SensitiveLeak `json:"leaks"`
 	Skipped        []SensitiveSkip `json:"skipped,omitempty"`
@@ -75,6 +78,9 @@ func WriteSensitiveScan(w io.Writer, s *SensitiveScan) {
 	}
 	fmt.Fprintln(w, "=== SENSITIVE INFO LEAK SCAN ===")
 	fmt.Fprintf(w, "  Namespace            : %s\n", s.Namespace)
+	if s.LogFile != "" {
+		fmt.Fprintf(w, "  Log file             : %s\n", s.LogFile)
+	}
 	fmt.Fprintf(w, "  Pods scanned         : %d of %d\n", s.PodsScanned, s.PodsTotal)
 	fmt.Fprintf(w, "  Containers scanned   : %d of %d\n", s.ContainersScanned, s.ContainersTotal)
 	fmt.Fprintf(w, "  Log streams scanned  : %d\n", s.LogsScanned)
@@ -84,8 +90,13 @@ func WriteSensitiveScan(w io.Writer, s *SensitiveScan) {
 	}
 	fmt.Fprintf(w, "  Potential leaks      : %d\n", s.PotentialLeaks)
 	for _, l := range s.Leaks {
-		fmt.Fprintf(w, "    LEAK  pod=%s container=%s pattern=%s %s line=%d value=%s occurrences=%d\n",
-			l.Pod, l.Container, l.Pattern, l.Source, l.Line, l.Masked, l.Occurrences)
+		if l.LogFile != "" {
+			fmt.Fprintf(w, "    LEAK  file=%s line=%d pod=%s container=%s pattern=%s %s value=%s occurrences=%d\n",
+				l.LogFile, l.Line, l.Pod, l.Container, l.Pattern, l.Source, l.Masked, l.Occurrences)
+		} else {
+			fmt.Fprintf(w, "    LEAK  pod=%s container=%s pattern=%s %s line=%d value=%s occurrences=%d\n",
+				l.Pod, l.Container, l.Pattern, l.Source, l.Line, l.Masked, l.Occurrences)
+		}
 	}
 	if len(s.Skipped) > 0 {
 		fmt.Fprintf(w, "  Logs not fully read  : %d\n", len(s.Skipped))

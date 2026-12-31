@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -50,26 +51,67 @@ func runSensitiveInfoLeakTest(ctx context.Context, cfg *config.Config, base fina
 	return scanAndFinalize(ctx, os.Stdout, client, cfg, rules, base, nil)
 }
 
-// scanAndFinalize runs the scan and writes the report and agent summary to w.
+// scanAndFinalize collects pod logs, saves them to a log file, analyzes the
+// saved log file, and writes the report and agent summary to w.
 // fetch is nil in production, which reads logs through the Kubernetes API.
 func scanAndFinalize(ctx context.Context, w io.Writer, client *k8s.Client, cfg *config.Config, rules []*sensitive.Rule, base finalizeOpts, fetch sensitive.LogFetcher) error {
 	ns := cfg.Cluster.Namespace
 	log.Printf("═══ SENSITIVE INFO LEAK CHECK: namespace=%s, patterns=%d ═══", ns, len(rules))
-	scan, err := sensitive.ScanNamespace(ctx, client, sensitive.Options{
+
+	// Step 1: Collect logs from all pods and containers in the namespace.
+	collected, err := sensitive.CollectNamespaceLogs(ctx, client, sensitive.Options{
 		Namespace:   ns,
 		Rules:       rules,
 		MaxLogBytes: cfg.Cluster.Sensitive.MaxLogBytes,
 		Fetch:       fetch,
 	})
-	base.sensitiveScan = scan
 	if err != nil {
 		// A scan that read nothing says nothing about leaks, so it is a
 		// cluster failure, never a pass. Whatever was gathered is kept.
+		if collected != nil {
+			base.sensitiveScan = collected.ToScan()
+		}
+		return finalize(w, cfg.Cluster.ResultsDir, nil, fmt.Errorf("sensitive info leak check: %w", err), base)
+	}
+
+	// Step 2: Save collected logs into a log file before starting analysis.
+	logPath, cleanupTemp, err := sensitiveLogFilePath(cfg.Cluster.ResultsDir, cfg.Cluster.RunID)
+	if err != nil {
+		base.sensitiveScan = collected.ToScan()
+		return finalize(w, cfg.Cluster.ResultsDir, nil, fmt.Errorf("sensitive info leak check: %w", err), base)
+	}
+	if cleanupTemp {
+		defer os.Remove(logPath)
+	}
+	saved, err := sensitive.SaveCollectedLogs(logPath, collected)
+	if err != nil {
+		base.sensitiveScan = collected.ToScan()
+		return finalize(w, cfg.Cluster.ResultsDir, nil, fmt.Errorf("sensitive info leak check: %w", err), base)
+	}
+	log.Printf("Saved collected pod logs to %s (%d stream(s))", saved.Path, collected.LogsScanned)
+
+	// Step 3: Analyze the saved log file.
+	scan, err := sensitive.AnalyzeLogFile(saved, collected, rules)
+	base.sensitiveScan = scan
+	if err != nil {
 		return finalize(w, cfg.Cluster.ResultsDir, nil, fmt.Errorf("sensitive info leak check: %w", err), base)
 	}
 	log.Printf("═══ SENSITIVE INFO LEAK CHECK COMPLETE: %s (%d potential leak(s)) ═══", scan.Status, scan.PotentialLeaks)
 
 	return finalize(w, cfg.Cluster.ResultsDir, sensitiveResults(scan, base.start), nil, base)
+}
+
+func sensitiveLogFilePath(resultsDir, runID string) (string, bool, error) {
+	if resultsDir != "" {
+		return filepath.Join(resultsDir, report.SensitiveLogFileName(runID)), false, nil
+	}
+	f, err := os.CreateTemp("", "odf-io-stress-pod-logs-*.log")
+	if err != nil {
+		return "", false, fmt.Errorf("create temp log file: %w", err)
+	}
+	path := f.Name()
+	_ = f.Close()
+	return path, true, nil
 }
 
 // sensitiveResults turns a scan into job results so the standard agent
@@ -108,7 +150,11 @@ func sensitiveResults(scan *report.SensitiveScan, start time.Time) []report.JobR
 		leaks := byContainer[k]
 		parts := make([]string, len(leaks))
 		for i, l := range leaks {
-			parts[i] = fmt.Sprintf("%s (%s, %s line %d)", l.Pattern, l.Masked, l.Source, l.Line)
+			if l.LogFile != "" {
+				parts[i] = fmt.Sprintf("%s (%s, %s:%d, %s)", l.Pattern, l.Masked, l.LogFile, l.Line, l.Source)
+			} else {
+				parts[i] = fmt.Sprintf("%s (%s, %s line %d)", l.Pattern, l.Masked, l.Source, l.Line)
+			}
 		}
 		results = append(results, report.JobResult{
 			Pod:      k.pod,
