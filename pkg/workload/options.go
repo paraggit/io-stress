@@ -51,6 +51,14 @@ func usedRunOptions(cfg *config.Config, configPath, recipe string) report.UsedOp
 		AppType:              append([]string(nil), cfg.Cluster.AppTypes...),
 		Depth:                cfg.Cluster.Depth,
 		RunLoop:              cfg.Cluster.RunLoop,
+		HealthGate:           cfg.Cluster.Checks.HealthGate,
+		LeakCheck:            cfg.Cluster.Checks.LeakCheck,
+	}
+	// Only record how the checks were configured when one of them ran, so a
+	// default run's options block is unchanged.
+	if cfg.Cluster.Checks.HealthGate || cfg.Cluster.Checks.LeakCheck {
+		opts.CephToolsNS = cfg.Cluster.Checks.ToolsNS
+		opts.LeakConfirmDelay = cfg.Cluster.Checks.ConfirmDelay.Duration().String()
 	}
 	if cfg.Cluster.RBD.NumPVC == cfg.Cluster.CephFS.NumPVC {
 		opts.NumPVC = cfg.Cluster.RBD.NumPVC

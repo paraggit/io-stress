@@ -46,6 +46,25 @@ type Cluster struct {
 	Depth                int      `yaml:"depth,omitempty" json:"depth,omitempty"`
 	RunLoop              int      `yaml:"run_loop,omitempty" json:"run_loop,omitempty"`
 	Count                int      `yaml:"count,omitempty" json:"count,omitempty"`
+	Checks               Checks   `yaml:"checks" json:"checks"`
+}
+
+// Checks turns on the cluster-level oracles that run around a workload rather
+// than as part of it. Both are off by default: they need the Rook toolbox and
+// cluster-wide read access, which not every run has.
+type Checks struct {
+	// HealthGate snapshots Ceph and ODF pod state before and after the run
+	// and fails a passing run when the workload degraded the cluster.
+	HealthGate bool `yaml:"health_gate" json:"health_gate"`
+	// LeakCheck reconciles the Ceph backend against Kubernetes and fails a
+	// passing run when it left an image, subvolume or omap key behind.
+	LeakCheck bool `yaml:"leak_check" json:"leak_check"`
+	// ToolsNS is where the rook-ceph-tools pod and the ODF components live.
+	ToolsNS string `yaml:"tools_namespace" json:"tools_namespace"`
+	// ConfirmDelay is the gap between the leak check's two passes. An orphan
+	// has to survive it to be reported, so a volume another run created
+	// mid-sweep is not mistaken for this run's leak.
+	ConfirmDelay Duration `yaml:"leak_confirm_delay" json:"leak_confirm_delay"`
 }
 
 type Backend struct {
@@ -112,6 +131,10 @@ func NewDefault() *Config {
 			Depth:                1,
 			RunLoop:              10,
 			Count:                1,
+			Checks: Checks{
+				ToolsNS:      "openshift-storage",
+				ConfirmDelay: Duration(30 * time.Second),
+			},
 		},
 		Tools: Tools{
 			FIO: FIO{
