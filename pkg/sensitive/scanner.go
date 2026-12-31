@@ -222,7 +222,8 @@ func isPlaceholder(v string) bool {
 	if t == "" || placeholders[t] {
 		return true
 	}
-	if strings.Contains(t, "redacted") || strings.Contains(t, "masked") {
+	if strings.Contains(t, "redacted") || strings.Contains(t, "masked") ||
+		t == "sensitive" || strings.HasPrefix(t, "sensitive-") || strings.HasPrefix(t, "sensitive_") {
 		return true
 	}
 	// "********", "xxxxxxxx", "........": one character repeated.

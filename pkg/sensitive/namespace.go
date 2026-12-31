@@ -1,10 +1,7 @@
 package sensitive
 
 import (
-	"bufio"
-	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -48,9 +45,9 @@ type Options struct {
 	Rules       []*Rule
 	MaxLogBytes int64
 	Fetch       LogFetcher
-	// LogFile is where collected logs are written before analysis. If empty in
-	// ScanNamespace, a temporary file is created.
-	LogFile string
+	// LogDir is the directory where per-pod/container log files are written
+	// before analysis. If empty in ScanNamespace, a temporary directory is created.
+	LogDir string
 	// Concurrency bounds how many pod/container log streams are fetched at
 	// once. Values <= 0 default to scanConcurrency (8).
 	Concurrency int
@@ -101,21 +98,19 @@ func (c *CollectedLogs) ToScan() *report.SensitiveScan {
 	}
 }
 
-// LogSection records the exact 1-based line range of one container log stream
-// within the saved log file.
-type LogSection struct {
-	Pod        string
-	Container  string
-	Source     string
-	HeaderLine int
-	StartLine  int
-	EndLine    int
+// SavedLogFile describes one per-pod/container log file written by SaveCollectedLogs.
+type SavedLogFile struct {
+	Pod       string
+	Container string
+	Source    string // "current" or "previous"
+	Path      string
 }
 
-// SavedLogFile describes the log file written by SaveCollectedLogs.
-type SavedLogFile struct {
-	Path     string
-	Sections []LogSection
+// SavedLogs describes the directory of per-pod/container log files written by
+// SaveCollectedLogs.
+type SavedLogs struct {
+	Dir   string
+	Files []SavedLogFile
 }
 
 type containerRef struct {
@@ -127,31 +122,30 @@ type containerRef struct {
 	notStarted string
 }
 
-// ScanNamespace collects all container logs in a namespace, saves them to a log
-// file, and analyzes the saved log file for sensitive information.
+// ScanNamespace collects all container logs in a namespace, saves each pod and
+// container log to a separate file, and analyzes the saved log files.
 func ScanNamespace(ctx context.Context, c *k8s.Client, opts Options) (*report.SensitiveScan, error) {
 	collected, err := CollectNamespaceLogs(ctx, c, opts)
 	if err != nil {
 		return collected.ToScan(), err
 	}
 
-	logPath := opts.LogFile
-	if logPath == "" {
-		f, err := os.CreateTemp("", "odf-io-stress-pod-logs-*.log")
+	logDir := opts.LogDir
+	if logDir == "" {
+		tmpDir, err := os.MkdirTemp("", "odf-io-stress-pod-logs-*")
 		if err != nil {
-			return collected.ToScan(), fmt.Errorf("create temp log file: %w", err)
+			return collected.ToScan(), fmt.Errorf("create temp log dir: %w", err)
 		}
-		logPath = f.Name()
-		_ = f.Close()
-		defer os.Remove(logPath)
+		logDir = tmpDir
+		defer os.RemoveAll(logDir)
 	}
 
-	saved, err := SaveCollectedLogs(logPath, collected)
+	saved, err := SaveCollectedLogs(logDir, collected)
 	if err != nil {
 		return collected.ToScan(), fmt.Errorf("save collected logs: %w", err)
 	}
 
-	return AnalyzeLogFile(saved, collected, opts.Rules)
+	return AnalyzeLogFiles(saved, collected, opts.Rules)
 }
 
 // CollectNamespaceLogs fetches the current (and, if restarted, previous) logs
@@ -281,75 +275,41 @@ func CollectNamespaceLogs(ctx context.Context, c *k8s.Client, opts Options) (*Co
 	return collected, nil
 }
 
-// SaveCollectedLogs writes all collected pod/container logs into path before
-// analysis, recording the exact 1-based line range of each stream.
-func SaveCollectedLogs(path string, collected *CollectedLogs) (*SavedLogFile, error) {
-	if dir := filepath.Dir(path); dir != "" && dir != "." {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return nil, fmt.Errorf("create log directory %s: %w", dir, err)
-		}
+// SaveCollectedLogs writes each pod and container's collected log stream to a
+// separate file under dir (<dir>/<pod>/<container>.log, or
+// <dir>/<pod>/<container>.previous.log for restarted containers) before analysis.
+func SaveCollectedLogs(dir string, collected *CollectedLogs) (*SavedLogs, error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, fmt.Errorf("create log directory %s: %w", dir, err)
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return nil, fmt.Errorf("open log file %s: %w", path, err)
-	}
-	bw := bufio.NewWriterSize(f, 64<<10)
-
-	var sections []LogSection
-	lineNo := 0
+	files := make([]SavedLogFile, 0, len(collected.Streams))
 	for _, s := range collected.Streams {
-		lineNo++
-		headerLine := lineNo
-		if _, err := fmt.Fprintf(bw, "=== pod=%s container=%s source=%s ===\n", s.Pod, s.Container, s.Source); err != nil {
-			_ = f.Close()
-			return nil, fmt.Errorf("write log header: %w", err)
+		podDir := filepath.Join(dir, s.Pod)
+		if err := os.MkdirAll(podDir, 0o755); err != nil {
+			return nil, fmt.Errorf("create pod log directory %s: %w", podDir, err)
 		}
-		startLine := lineNo + 1
-		endLine := headerLine
-		if len(s.Data) > 0 {
-			if _, err := bw.Write(s.Data); err != nil {
-				_ = f.Close()
-				return nil, fmt.Errorf("write log data: %w", err)
-			}
-			newlines := bytes.Count(s.Data, []byte{'\n'})
-			if s.Data[len(s.Data)-1] != '\n' {
-				if err := bw.WriteByte('\n'); err != nil {
-					_ = f.Close()
-					return nil, fmt.Errorf("write log newline: %w", err)
-				}
-				newlines++
-			}
-			lineNo += newlines
-			endLine = lineNo
+		filename := s.Container + ".log"
+		if s.Source == "previous" {
+			filename = s.Container + ".previous.log"
 		}
-		sections = append(sections, LogSection{
-			Pod:        s.Pod,
-			Container:  s.Container,
-			Source:     s.Source,
-			HeaderLine: headerLine,
-			StartLine:  startLine,
-			EndLine:    endLine,
+		path := filepath.Join(podDir, filename)
+		if err := os.WriteFile(path, s.Data, 0o600); err != nil {
+			return nil, fmt.Errorf("write log file %s: %w", path, err)
+		}
+		files = append(files, SavedLogFile{
+			Pod:       s.Pod,
+			Container: s.Container,
+			Source:    s.Source,
+			Path:      path,
 		})
 	}
-	if err := bw.Flush(); err != nil {
-		_ = f.Close()
-		return nil, fmt.Errorf("flush log file %s: %w", path, err)
-	}
-	if err := f.Close(); err != nil {
-		return nil, fmt.Errorf("close log file %s: %w", path, err)
-	}
-	return &SavedLogFile{Path: path, Sections: sections}, nil
+	return &SavedLogs{Dir: dir, Files: files}, nil
 }
 
-// AnalyzeLogFile reads the saved log file from disk and scans each line against
-// rules, reporting the exact 1-based line number within the saved log file.
-func AnalyzeLogFile(saved *SavedLogFile, collected *CollectedLogs, rules []*Rule) (*report.SensitiveScan, error) {
-	f, err := os.Open(saved.Path)
-	if err != nil {
-		return nil, fmt.Errorf("open saved log file %s: %w", saved.Path, err)
-	}
-	defer f.Close()
-
+// AnalyzeLogFiles reads each saved per-pod/container log file from disk and
+// scans it against rules, reporting the exact 1-based line number within that
+// pod/container's log file.
+func AnalyzeLogFiles(saved *SavedLogs, collected *CollectedLogs, rules []*Rule) (*report.SensitiveScan, error) {
 	scan := &report.SensitiveScan{
 		Namespace:         collected.Namespace,
 		Patterns:          len(rules),
@@ -359,93 +319,48 @@ func AnalyzeLogFile(saved *SavedLogFile, collected *CollectedLogs, rules []*Rule
 		ContainersScanned: collected.ContainersScanned,
 		LogsScanned:       collected.LogsScanned,
 		TruncatedLogs:     collected.TruncatedLogs,
-		LogFile:           saved.Path,
+		LogDir:            saved.Dir,
 		Leaks:             []report.SensitiveLeak{},
 		Skipped:           collected.Skipped,
 	}
-	for _, s := range collected.Streams {
-		scan.LogBytes += int64(len(s.Data))
-	}
 
 	type containerKey struct{ pod, container string }
+	type sourceKey struct{ pod, container, source string }
+
 	scans := map[containerKey]*ContainerScan{}
 	var order []containerKey
-	getScan := func(pod, container string) *ContainerScan {
-		k := containerKey{pod: pod, container: container}
-		if cs, ok := scans[k]; ok {
-			return cs
-		}
-		cs := NewContainerScan()
-		scans[k] = cs
-		order = append(order, k)
-		return cs
-	}
+	fileBySource := map[sourceKey]string{}
 
-	br := bufio.NewReaderSize(f, 64<<10)
-	var (
-		line       []byte
-		fileLineNo int
-		secIdx     int
-	)
-	processLine := func() {
-		fileLineNo++
-		for secIdx < len(saved.Sections) && fileLineNo > saved.Sections[secIdx].EndLine && fileLineNo != saved.Sections[secIdx].HeaderLine {
-			secIdx++
+	for _, sf := range saved.Files {
+		fileBySource[sourceKey{sf.Pod, sf.Container, sf.Source}] = sf.Path
+		k := containerKey{sf.Pod, sf.Container}
+		cs, ok := scans[k]
+		if !ok {
+			cs = NewContainerScan()
+			scans[k] = cs
+			order = append(order, k)
 		}
-		if secIdx >= len(saved.Sections) {
-			line = line[:0]
-			return
-		}
-		sec := saved.Sections[secIdx]
-		if fileLineNo == sec.HeaderLine {
-			if sec.StartLine > sec.EndLine {
-				secIdx++
-			}
-			line = line[:0]
-			return
-		}
-		if fileLineNo >= sec.StartLine && fileLineNo <= sec.EndLine {
-			scan.LogLines++
-			cs := getScan(sec.Pod, sec.Container)
-			cs.scanLine(string(line), sec.Source, fileLineNo, rules)
-			if fileLineNo == sec.EndLine {
-				secIdx++
-			}
-		}
-		line = line[:0]
-	}
-
-	for {
-		chunk, isPrefix, err := br.ReadLine()
-		if len(chunk) > 0 && len(line) < maxLineBytes {
-			room := maxLineBytes - len(line)
-			if len(chunk) > room {
-				chunk = chunk[:room]
-			}
-			line = append(line, chunk...)
-		}
+		f, err := os.Open(sf.Path)
 		if err != nil {
-			if len(line) > 0 {
-				processLine()
-			}
-			if !errors.Is(err, io.EOF) {
-				return nil, fmt.Errorf("read saved log file %s: %w", saved.Path, err)
-			}
-			break
+			return nil, fmt.Errorf("open saved log file %s: %w", sf.Path, err)
 		}
-		if !isPrefix {
-			processLine()
+		scanErr := cs.ScanStream(f, sf.Source, rules, 0)
+		_ = f.Close()
+		if scanErr != nil {
+			return nil, fmt.Errorf("read saved log file %s: %w", sf.Path, scanErr)
 		}
 	}
 
 	for _, k := range order {
 		cs := scans[k]
+		scan.LogLines += cs.Lines
+		scan.LogBytes += cs.Bytes
 		for _, finding := range cs.Findings() {
 			scan.Leaks = append(scan.Leaks, report.SensitiveLeak{
 				Pod:         k.pod,
 				Container:   k.container,
 				Pattern:     finding.Rule,
-				LogFile:     saved.Path,
+				LogFile:     fileBySource[sourceKey{k.pod, k.container, finding.Source}],
 				Source:      finding.Source,
 				Line:        finding.Line,
 				Masked:      Mask(finding.ValueLen),

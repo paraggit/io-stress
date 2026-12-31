@@ -64,7 +64,7 @@ type SensitiveScan struct {
 	// their first bytes were scanned.
 	TruncatedLogs int `json:"truncatedLogs,omitempty"`
 
-	LogFile        string          `json:"logFile,omitempty"`
+	LogDir         string          `json:"logDir,omitempty"`
 	PotentialLeaks int             `json:"potentialLeaks"`
 	Leaks          []SensitiveLeak `json:"leaks"`
 	Skipped        []SensitiveSkip `json:"skipped,omitempty"`
@@ -78,8 +78,8 @@ func WriteSensitiveScan(w io.Writer, s *SensitiveScan) {
 	}
 	fmt.Fprintln(w, "=== SENSITIVE INFO LEAK SCAN ===")
 	fmt.Fprintf(w, "  Namespace            : %s\n", s.Namespace)
-	if s.LogFile != "" {
-		fmt.Fprintf(w, "  Log file             : %s\n", s.LogFile)
+	if s.LogDir != "" {
+		fmt.Fprintf(w, "  Log directory        : %s\n", s.LogDir)
 	}
 	fmt.Fprintf(w, "  Pods scanned         : %d of %d\n", s.PodsScanned, s.PodsTotal)
 	fmt.Fprintf(w, "  Containers scanned   : %d of %d\n", s.ContainersScanned, s.ContainersTotal)
