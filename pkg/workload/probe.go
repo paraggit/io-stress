@@ -11,20 +11,23 @@ import (
 	"github.com/red-hat-storage/odf-io-stress/pkg/k8s"
 	"github.com/red-hat-storage/odf-io-stress/pkg/leak"
 	"github.com/red-hat-storage/odf-io-stress/pkg/report"
+	"github.com/red-hat-storage/odf-io-stress/pkg/resource"
 )
 
 // probeSession holds the pre-workload state of the cluster-level checks. It
 // is created before the workload runs and closed after, so the findings
 // describe what the workload did rather than what it found.
 //
-// An inert session (neither check enabled) costs nothing and returns no
+// An inert session (no checks enabled) costs nothing and returns no
 // findings, which is what keeps the default run byte-identical to before.
 type probeSession struct {
 	client *k8s.Client
 	exec   health.ExecFunc
 
-	healthGate bool
-	leakCheck  bool
+	healthGate    bool
+	leakCheck     bool
+	resourceCheck bool
+	sampler       *resource.Sampler
 
 	before    *health.Snapshot
 	baseline  *leak.Pass
@@ -42,13 +45,18 @@ type probeSession struct {
 // startProbes resolves the toolbox and captures the pre-workload state.
 func startProbes(ctx context.Context, cfg *config.Config, client *k8s.Client) *probeSession {
 	checks := cfg.Cluster.Checks
-	if !checks.HealthGate && !checks.LeakCheck {
+	if !checks.HealthGate && !checks.LeakCheck && !checks.ResourceCheck {
 		return &probeSession{}
 	}
 
 	toolsNS := checks.ToolsNS
 	if toolsNS == "" {
 		toolsNS = config.NewDefault().Cluster.Checks.ToolsNS
+	}
+
+	var sampler *resource.Sampler
+	if checks.ResourceCheck && client != nil {
+		sampler = resource.NewSampler(ctx, client, toolsNS, 15*time.Second)
 	}
 
 	exec, err := health.ToolboxExec(ctx, client, toolsNS)
@@ -58,6 +66,7 @@ func startProbes(ctx context.Context, cfg *config.Config, client *k8s.Client) *p
 		// never cost the workload result.
 		log.Printf("cluster checks: %v (checks will report a warning)", err)
 		s := newProbeSession(cfg, client, nil)
+		s.sampler = sampler
 		if checks.HealthGate {
 			s.setupErrs = append(s.setupErrs, report.Finding{
 				Kind:     "probe-failed",
@@ -78,6 +87,7 @@ func startProbes(ctx context.Context, cfg *config.Config, client *k8s.Client) *p
 	}
 
 	s := newProbeSession(cfg, client, exec)
+	s.sampler = sampler
 	s.resolveTargets(ctx)
 	s.baselinePass(ctx)
 	return s
@@ -92,16 +102,17 @@ func newProbeSession(cfg *config.Config, client *k8s.Client, exec health.ExecFun
 		toolsNS = config.NewDefault().Cluster.Checks.ToolsNS
 	}
 	return &probeSession{
-		client:     client,
-		exec:       exec,
-		healthGate: checks.HealthGate,
-		leakCheck:  checks.LeakCheck,
-		toolsNS:    toolsNS,
-		confirmGap: checks.ConfirmDelay.Duration(),
-		pools:      []string{rbdPoolFromStorageClass(cfg.Cluster.RBD.StorageClass)},
-		fsName:     cephFSNameFromStorageClass(cfg.Cluster.CephFS.StorageClass),
-		rbdSC:      cfg.Cluster.RBD.StorageClass,
-		cephfsSC:   cfg.Cluster.CephFS.StorageClass,
+		client:        client,
+		exec:          exec,
+		healthGate:    checks.HealthGate,
+		leakCheck:     checks.LeakCheck,
+		resourceCheck: checks.ResourceCheck,
+		toolsNS:       toolsNS,
+		confirmGap:    checks.ConfirmDelay.Duration(),
+		pools:         []string{rbdPoolFromStorageClass(cfg.Cluster.RBD.StorageClass)},
+		fsName:        cephFSNameFromStorageClass(cfg.Cluster.CephFS.StorageClass),
+		rbdSC:         cfg.Cluster.RBD.StorageClass,
+		cephfsSC:      cfg.Cluster.CephFS.StorageClass,
 	}
 }
 
@@ -157,11 +168,14 @@ func (s *probeSession) baselinePass(ctx context.Context) {
 // exists to find — while reporting every inherited orphan as this run's. The
 // pre-run pass is a baseline for attribution only.
 func (s *probeSession) finish(ctx context.Context) []report.Finding {
-	if s == nil || (!s.healthGate && !s.leakCheck) {
+	if s == nil || (!s.healthGate && !s.leakCheck && !s.resourceCheck) {
 		return nil
 	}
 	findings := s.setupErrs
 	if s.exec == nil {
+		if s.resourceCheck {
+			findings = append(findings, s.resourceFindings(ctx, nil)...)
+		}
 		return findings
 	}
 
@@ -174,10 +188,17 @@ func (s *probeSession) finish(ctx context.Context) []report.Finding {
 	// "another run was mid-provision".
 	confirmed := sleepCtx(ctx, s.confirmGap)
 
+	var afterSnap *health.Snapshot
 	// The health snapshot comes after the gap so it also covers it: a pod
 	// that crashes during the confirmation window is still the run's problem.
+	if s.healthGate || s.resourceCheck {
+		afterSnap = s.takeAfterSnapshot(ctx)
+	}
 	if s.healthGate {
-		findings = append(findings, s.healthFindings(ctx)...)
+		findings = append(findings, health.Compare(s.before, afterSnap)...)
+	}
+	if s.resourceCheck {
+		findings = append(findings, s.resourceFindings(ctx, afterSnap)...)
 	}
 	if s.leakCheck {
 		findings = append(findings, s.leakFindings(ctx, first, confirmed)...)
@@ -196,14 +217,77 @@ func (s *probeSession) splitsAtCleanup() bool {
 // The FIO path calls it before cleanup, while the workload's pods and PVCs
 // still exist, and calls finishLeak after cleanup.
 func (s *probeSession) finishHealth(ctx context.Context) []report.Finding {
-	if s == nil || (!s.healthGate && !s.leakCheck) {
+	if s == nil || (!s.healthGate && !s.leakCheck && !s.resourceCheck) {
 		return nil
 	}
 	findings := s.setupErrs
-	if s.exec == nil || !s.healthGate {
+	if s.exec == nil && !s.resourceCheck {
 		return findings
 	}
-	return append(findings, s.healthFindings(ctx)...)
+
+	var afterSnap *health.Snapshot
+	if s.exec != nil && (s.healthGate || s.resourceCheck) {
+		afterSnap = s.takeAfterSnapshot(ctx)
+	}
+	if s.healthGate && afterSnap != nil {
+		findings = append(findings, health.Compare(s.before, afterSnap)...)
+	}
+	if s.resourceCheck {
+		findings = append(findings, s.resourceFindings(ctx, afterSnap)...)
+	}
+	return findings
+}
+
+func (s *probeSession) takeAfterSnapshot(ctx context.Context) *health.Snapshot {
+	after := health.Take(ctx, s.exec, s.client, s.toolsNS)
+	if s.before != nil {
+		logErrs, err := health.ScrapeOperatorLogs(ctx, s.client, s.toolsNS, s.before.At)
+		after.OperatorErrors = logErrs
+		if err != nil {
+			after.OperatorErr = err.Error()
+		}
+	}
+	return after
+}
+
+func (s *probeSession) resourceFindings(ctx context.Context, afterSnap *health.Snapshot) []report.Finding {
+	if !s.resourceCheck {
+		return nil
+	}
+	var podSeries map[string][]resource.PodMetrics
+	var nodeSnaps [][]resource.NodeMetrics
+	if s.sampler != nil {
+		podSeries, nodeSnaps = s.sampler.Stop()
+	}
+
+	nsCfg := resource.DefaultNamespaceAnalysisConfig()
+	nsCfg.Namespace = s.toolsNS
+	nsRes := resource.AnalyzeNamespacePods(podSeries, nsCfg)
+
+	var latestNodes []resource.NodeMetrics
+	if len(nodeSnaps) > 0 {
+		latestNodes = nodeSnaps[len(nodeSnaps)-1]
+	}
+	nodeCfg := resource.DefaultNodeAnalysisConfig()
+	nodeRes := resource.AnalyzeNodes(latestNodes, nil, nodeCfg)
+
+	allBugs := append(nsRes.Bugs, nodeRes.Bugs...)
+
+	var podStates []health.PodState
+	var events []health.EventState
+	var operatorLogs []health.LogError
+	if afterSnap != nil {
+		podStates = afterSnap.Pods
+		events = afterSnap.Events
+		operatorLogs = afterSnap.OperatorErrors
+	}
+
+	correlated := resource.CorrelateFindings(allBugs, podStates, events, operatorLogs, nil)
+	var findings []report.Finding
+	for _, b := range correlated {
+		findings = append(findings, b.ToFinding())
+	}
+	return findings
 }
 
 // finishLeak runs both leak confirmation passes. Called after cleanup, it

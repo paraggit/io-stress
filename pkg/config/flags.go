@@ -36,6 +36,9 @@ func ApplyChangedFlags(fs *pflag.FlagSet, cfg *Config) error {
 	get("leak-check", func() {
 		cfg.Cluster.Checks.LeakCheck, err = fs.GetBool("leak-check")
 	})
+	get("resource-check", func() {
+		cfg.Cluster.Checks.ResourceCheck, err = fs.GetBool("resource-check")
+	})
 	get("ceph-tools-namespace", func() {
 		cfg.Cluster.Checks.ToolsNS, err = fs.GetString("ceph-tools-namespace")
 	})
