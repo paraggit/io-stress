@@ -39,6 +39,8 @@ func TestExampleWorkloadPrintsCatalog(t *testing.T) {
 		{name: "test block-snapshot-integrity", args: []string{"example", "test", "block-snapshot-integrity"}, want: blockSnapshotIntegrityExamples},
 		{name: "block-clone-integrity", args: []string{"example", "block-clone-integrity"}, want: blockCloneIntegrityExamples},
 		{name: "test block-clone-integrity", args: []string{"example", "test", "block-clone-integrity"}, want: blockCloneIntegrityExamples},
+		{name: "check-sensitive-info-leak", args: []string{"example", "check-sensitive-info-leak"}, want: sensitiveInfoLeakExamples},
+		{name: "test check-sensitive-info-leak", args: []string{"example", "test", "check-sensitive-info-leak"}, want: sensitiveInfoLeakExamples},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -63,7 +65,7 @@ func TestExampleWorkloadWithNoNamePrintsBoth(t *testing.T) {
 
 func TestExampleTestWithNoNamePrintsBoth(t *testing.T) {
 	got := runExample(t, []string{"example", "test"})
-	want := "# snapshot-lifecycle\n" + snapshotLifecycleExamples + "# clone-lifecycle\n" + cloneLifecycleExamples + "# snapshot-inflight-io\n" + snapshotInflightExamples + "# clone-expand-lifecycle\n" + cloneExpandExamples + "# clone-flatten-stress\n" + cloneFlattenExamples + "# snapshot-fork-lifecycle\n" + snapshotForkExamples + "# block-lifecycle\n" + blockLifecycleExamples + "# snapshot-burst-storm\n" + snapshotBurstExamples + "# cephfs-rwx-lifecycle\n" + cephfsRWXExamples + "# block-snap-clone-integrity\n" + blockSnapCloneIntegrityExamples + "# block-snapshot-integrity\n" + blockSnapshotIntegrityExamples + "# block-clone-integrity\n" + blockCloneIntegrityExamples
+	want := "# snapshot-lifecycle\n" + snapshotLifecycleExamples + "# clone-lifecycle\n" + cloneLifecycleExamples + "# snapshot-inflight-io\n" + snapshotInflightExamples + "# clone-expand-lifecycle\n" + cloneExpandExamples + "# clone-flatten-stress\n" + cloneFlattenExamples + "# snapshot-fork-lifecycle\n" + snapshotForkExamples + "# block-lifecycle\n" + blockLifecycleExamples + "# snapshot-burst-storm\n" + snapshotBurstExamples + "# cephfs-rwx-lifecycle\n" + cephfsRWXExamples + "# block-snap-clone-integrity\n" + blockSnapCloneIntegrityExamples + "# block-snapshot-integrity\n" + blockSnapshotIntegrityExamples + "# block-clone-integrity\n" + blockCloneIntegrityExamples + "# check-sensitive-info-leak\n" + sensitiveInfoLeakExamples
 	if got != want {
 		t.Fatalf("stdout:\n%s\nwant:\n%s", got, want)
 	}
@@ -731,4 +733,23 @@ const blockCloneIntegrityExamples = `# Default Block PVC clone byte-level data i
 
 # Both checks, with a longer confirmation window on a busy shared cluster
 ./odf-io-stress run test block-clone-integrity --health-gate --leak-check --leak-confirm-delay 2m
+`
+
+const sensitiveInfoLeakExamples = `# Scan every pod and container in openshift-storage for sensitive information in logs (Critical scenario)
+./odf-io-stress run test check-sensitive-info-leak
+
+# Scan another namespace
+./odf-io-stress run test check-sensitive-info-leak --namespace my-namespace
+
+# Add or override detection patterns (YAML or JSON), e.g. a site-specific token format
+./odf-io-stress run test check-sensitive-info-leak --sensitive-patterns-file my-patterns.yaml
+
+# Read at most 8 MiB from the start of each container log; 0 reads everything
+./odf-io-stress run test check-sensitive-info-leak --sensitive-max-log-bytes 8388608
+
+# Choose where report-<run-id>.json and summary-<run-id>.json go
+./odf-io-stress run test check-sensitive-info-leak --results-dir results/sensitive
+
+# Show what would be scanned without reading any log
+./odf-io-stress run test check-sensitive-info-leak --dry-run
 `

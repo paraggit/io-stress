@@ -37,6 +37,9 @@ func RunTest(ctx context.Context, cfg *config.Config, testType, configPath strin
 	if err := os.MkdirAll(cfg.Cluster.ResultsDir, 0755); err != nil {
 		return finalize(os.Stdout, "", nil, fmt.Errorf("create results dir: %w", err), base)
 	}
+	if testType == TestSensitiveInfoLeak {
+		return runSensitiveInfoLeakTest(ctx, cfg, base)
+	}
 
 	client, err := k8s.NewClient(cfg.Cluster.Kubeconfig)
 	if err != nil {
@@ -3207,6 +3210,9 @@ func runBlockCopyIntegrityTest(ctx context.Context, cfg *config.Config, client *
 }
 
 func DryRunTest(cfg *config.Config, testType string) error {
+	if testType == TestSensitiveInfoLeak {
+		return dryRunSensitiveInfoLeak(cfg)
+	}
 	if cfg.Cluster.Depth < 1 {
 		cfg.Cluster.Depth = 1
 	}

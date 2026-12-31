@@ -588,4 +588,22 @@ var testExamples = map[string]string{
 # Both checks, with a longer confirmation window on a busy shared cluster
 ./odf-io-stress run test block-clone-integrity --health-gate --leak-check --leak-confirm-delay 2m
 `,
+	"check-sensitive-info-leak": `# Scan every pod and container in openshift-storage for sensitive information in logs (Critical scenario)
+./odf-io-stress run test check-sensitive-info-leak
+
+# Scan another namespace
+./odf-io-stress run test check-sensitive-info-leak --namespace my-namespace
+
+# Add or override detection patterns (YAML or JSON), e.g. a site-specific token format
+./odf-io-stress run test check-sensitive-info-leak --sensitive-patterns-file my-patterns.yaml
+
+# Read at most 8 MiB from the start of each container log; 0 reads everything
+./odf-io-stress run test check-sensitive-info-leak --sensitive-max-log-bytes 8388608
+
+# Choose where report-<run-id>.json and summary-<run-id>.json go
+./odf-io-stress run test check-sensitive-info-leak --results-dir results/sensitive
+
+# Show what would be scanned without reading any log
+./odf-io-stress run test check-sensitive-info-leak --dry-run
+`,
 }

@@ -142,6 +142,8 @@ type RunReport struct {
 	EndTime   time.Time   `json:"endTime"`
 	Results   []JobResult `json:"results"`
 	Summary   Summary     `json:"summary"`
+	// SensitiveScan is present only for check-sensitive-info-leak.
+	SensitiveScan *SensitiveScan `json:"sensitiveScan,omitempty"`
 }
 
 type Collector struct {

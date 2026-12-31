@@ -250,6 +250,66 @@ func TestRunCommandSelectsWorkload(t *testing.T) {
 	})
 }
 
+func TestSensitiveInfoLeakCommand(t *testing.T) {
+	t.Run("defaults to openshift-storage without a run id suffix", func(t *testing.T) {
+		cfg, testType := mustParseTestRun(t, "run", "test", "check-sensitive-info-leak")
+		if testType != "check-sensitive-info-leak" {
+			t.Fatalf("testType = %q", testType)
+		}
+		if cfg.Cluster.Namespace != "openshift-storage" {
+			t.Fatalf("namespace = %q, want openshift-storage", cfg.Cluster.Namespace)
+		}
+		if cfg.Cluster.RunID == "" || !strings.Contains(cfg.Cluster.ResultsDir, cfg.Cluster.RunID) {
+			t.Fatalf("run id %q not applied to results dir %q", cfg.Cluster.RunID, cfg.Cluster.ResultsDir)
+		}
+		if cfg.Cluster.Sensitive.MaxLogBytes != config.DefaultSensitiveMaxLogBytes {
+			t.Fatalf("max log bytes = %d", cfg.Cluster.Sensitive.MaxLogBytes)
+		}
+	})
+
+	t.Run("namespace flag wins", func(t *testing.T) {
+		cfg, _ := mustParseTestRun(t, "run", "test", "check-sensitive-info-leak", "-N", "other")
+		if cfg.Cluster.Namespace != "other" {
+			t.Fatalf("namespace = %q", cfg.Cluster.Namespace)
+		}
+	})
+
+	t.Run("flags are applied", func(t *testing.T) {
+		cfg, _ := mustParseTestRun(t, "run", "test", "check-sensitive-info-leak",
+			"--sensitive-patterns-file", "p.yaml", "--sensitive-max-log-bytes", "1024", "--run-id", "abc")
+		if cfg.Cluster.Sensitive.PatternsFile != "p.yaml" || cfg.Cluster.Sensitive.MaxLogBytes != 1024 || cfg.Cluster.RunID != "abc" {
+			t.Fatalf("sensitive = %+v run-id %q", cfg.Cluster.Sensitive, cfg.Cluster.RunID)
+		}
+	})
+
+	t.Run("rejects a negative byte cap", func(t *testing.T) {
+		root := newRootCmd()
+		root.SetOut(&bytes.Buffer{})
+		root.SetErr(&bytes.Buffer{})
+		root.SetArgs([]string{"run", "test", "check-sensitive-info-leak", "--sensitive-max-log-bytes", "-1"})
+		if err := root.Execute(); err == nil {
+			t.Fatal("want an error")
+		}
+	})
+
+	t.Run("other tests do not get the flags", func(t *testing.T) {
+		root := newRootCmd()
+		root.SetOut(&bytes.Buffer{})
+		root.SetErr(&bytes.Buffer{})
+		root.SetArgs([]string{"run", "test", "snapshot-lifecycle", "--sensitive-patterns-file", "p.yaml"})
+		if err := root.Execute(); err == nil {
+			t.Fatal("snapshot-lifecycle accepted a sensitive-scan flag")
+		}
+	})
+
+	t.Run("other tests keep the odf-io-stress namespace", func(t *testing.T) {
+		cfg, _ := mustParseTestRun(t, "run", "test", "snapshot-lifecycle", "--run-id", "abc")
+		if cfg.Cluster.Namespace != "odf-io-stress-abc" {
+			t.Fatalf("namespace = %q", cfg.Cluster.Namespace)
+		}
+	})
+}
+
 func TestRunCommandRejectsBadWorkloadWords(t *testing.T) {
 	t.Run("backend disagrees with flag", func(t *testing.T) {
 		err := parseRunErr(t, "run", "object", "noobaa", "--object-backend", "rgw")

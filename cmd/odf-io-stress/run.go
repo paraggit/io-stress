@@ -83,8 +83,8 @@ func newRunCmd() *cobra.Command {
 
 	testCmd := &cobra.Command{
 		Use:   "test",
-		Short: "Run lifecycle test suites (snapshot-lifecycle, clone-lifecycle, snapshot-inflight-io, clone-expand-lifecycle, clone-flatten-stress, snapshot-fork-lifecycle, block-lifecycle, snapshot-burst-storm, cephfs-rwx-lifecycle, block-snap-clone-integrity, block-snapshot-integrity, block-clone-integrity)",
-		Long:  "Run lifecycle test suites such as snapshot-lifecycle, clone-lifecycle, snapshot-inflight-io, clone-expand-lifecycle, clone-flatten-stress, snapshot-fork-lifecycle, block-lifecycle, snapshot-burst-storm, cephfs-rwx-lifecycle, block-snap-clone-integrity, block-snapshot-integrity, or block-clone-integrity.",
+		Short: "Run lifecycle test suites (snapshot-lifecycle, clone-lifecycle, snapshot-inflight-io, clone-expand-lifecycle, clone-flatten-stress, snapshot-fork-lifecycle, block-lifecycle, snapshot-burst-storm, cephfs-rwx-lifecycle, block-snap-clone-integrity, block-snapshot-integrity, block-clone-integrity, check-sensitive-info-leak)",
+		Long:  "Run lifecycle test suites such as snapshot-lifecycle, clone-lifecycle, snapshot-inflight-io, clone-expand-lifecycle, clone-flatten-stress, snapshot-fork-lifecycle, block-lifecycle, snapshot-burst-storm, cephfs-rwx-lifecycle, block-snap-clone-integrity, block-snapshot-integrity, block-clone-integrity, or check-sensitive-info-leak.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return cmd.Help()
 		},
@@ -235,7 +235,19 @@ func newRunCmd() *cobra.Command {
 	}
 	addTestFlags(bciTestCmd.Flags())
 
-	testCmd.AddCommand(snapTestCmd, cloneTestCmd, inflightTestCmd, expandTestCmd, flattenTestCmd, forkTestCmd, blockTestCmd, burstTestCmd, cephfsRWXTestCmd, bsciTestCmd, bsiTestCmd, bciTestCmd)
+	sensitiveTestCmd := &cobra.Command{
+		Use:           workload.TestSensitiveInfoLeak,
+		Short:         "Scan the logs of every pod and container in a namespace for sensitive information (Critical)",
+		Long:          "Read the logs of every pod and every container (init, regular, sidecar and ephemeral, plus the previous log of restarted containers) in --namespace, default openshift-storage, and match them against password, token, API key, private key and credential patterns. Matched values are masked in all output. Read-only: it creates, changes and deletes nothing, and runs no workload.",
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return executeTestRun(cmd, workload.TestSensitiveInfoLeak)
+		},
+	}
+	addSensitiveFlags(sensitiveTestCmd.Flags())
+
+	testCmd.AddCommand(snapTestCmd, cloneTestCmd, inflightTestCmd, expandTestCmd, flattenTestCmd, forkTestCmd, blockTestCmd, burstTestCmd, cephfsRWXTestCmd, bsciTestCmd, bsiTestCmd, bciTestCmd, sensitiveTestCmd)
 	runCmd.AddCommand(fioCmd, objectCmd, testCmd)
 	return runCmd
 }
@@ -279,6 +291,18 @@ func prepareTestRun(cmd *cobra.Command, testType string) (*config.Config, error)
 	if err := config.ApplyChangedFlags(cmd.Flags(), cfg); err != nil {
 		return nil, err
 	}
+	if testType == workload.TestSensitiveInfoLeak {
+		// The scan reads an existing namespace. Its default is the ODF
+		// namespace, and it must keep that name: the run id is appended only
+		// to a namespace that was not set explicitly.
+		if !cfg.Cluster.NamespaceExplicit {
+			cfg.Cluster.Namespace = config.DefaultSensitiveNamespace
+			cfg.Cluster.NamespaceExplicit = true
+		}
+		if err := config.ValidateSensitive(cfg); err != nil {
+			return nil, err
+		}
+	}
 	if err := config.Validate(cfg); err != nil {
 		return nil, err
 	}
@@ -286,6 +310,19 @@ func prepareTestRun(cmd *cobra.Command, testType string) (*config.Config, error)
 		return nil, err
 	}
 	return cfg, nil
+}
+
+// addSensitiveFlags registers the flags specific to check-sensitive-info-leak.
+// The namespace is declared here so its default reads openshift-storage in
+// help instead of the inherited odf-io-stress.
+func addSensitiveFlags(fs *pflag.FlagSet) {
+	def := config.NewDefault()
+	fs.StringP("namespace", "N", config.DefaultSensitiveNamespace,
+		"Namespace whose pod logs are scanned. The run id is never appended to it")
+	fs.String("sensitive-patterns-file", def.Cluster.Sensitive.PatternsFile,
+		"YAML or JSON file of extra detection patterns (and disable_patterns) merged over the built-in ones")
+	fs.Int64("sensitive-max-log-bytes", def.Cluster.Sensitive.MaxLogBytes,
+		"Maximum bytes read from each container log, from the start of the log; 0 reads everything")
 }
 
 func addTestFlags(fs *pflag.FlagSet) {

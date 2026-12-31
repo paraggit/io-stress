@@ -825,6 +825,9 @@ You can test deep snapshot chains, clone chains, in-flight I/O crash-consistency
 
 # Raw block PVC clone byte-level data integrity (Critical Scenario - P0)
 ./odf-io-stress run test block-clone-integrity --count 2 --run-loop 5
+
+# Scan every pod/container log in openshift-storage for leaked secrets (Critical Scenario - P0)
+./odf-io-stress run test check-sensitive-info-leak
 ```
 
 | Parameter | Default | Description |
@@ -904,6 +907,55 @@ You can test deep snapshot chains, clone chains, in-flight I/O crash-consistency
   1. Writes the same marker regions on a raw Block PVC and records the SHA-256 hashes.
   2. Clones the PVC directly (no snapshot), deletes the source PVC, and mounts the clone.
   3. Verifies every region and the full-device SHA-256 on the clone.
+
+- **Sensitive Information Leak Check (`check-sensitive-info-leak`) - [Critical P0]**: see [below](#sensitive-information-leak-check-check-sensitive-info-leak).
+
+### Sensitive information leak check (`check-sensitive-info-leak`)
+
+Scans pod logs for passwords, tokens, API keys, private keys and similar credentials that ODF components should never print. It is **read-only**: it only lists pods and reads their logs. It creates no namespace, PVC, pod or snapshot, changes no ODF resource, and ignores the PVC and lifecycle flags of the other `run test` suites.
+
+```bash
+./odf-io-stress run test check-sensitive-info-leak                              # openshift-storage
+./odf-io-stress run test check-sensitive-info-leak -N my-namespace
+./odf-io-stress run test check-sensitive-info-leak --sensitive-patterns-file my-patterns.yaml
+./odf-io-stress run test check-sensitive-info-leak --sensitive-max-log-bytes 8388608
+```
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `-N, --namespace` | `openshift-storage` | Namespace to scan. The run id is never appended to it. |
+| `--sensitive-patterns-file` | empty | YAML or JSON file of extra patterns and `disable_patterns`, merged over the built-in ones. |
+| `--sensitive-max-log-bytes` | `33554432` | Bytes read from the start of each container log. `0` reads everything. |
+
+What is scanned:
+
+1. Every pod in the namespace, whatever its phase.
+2. Every container of each pod: init containers, regular containers and sidecars, and ephemeral containers.
+3. The current log, plus the previous log of any container that restarted. A secret in both is one finding.
+4. A container that has not started, or whose log is missing or unreadable, is listed as skipped with the reason and does not stop the scan. If **no** log at all can be read the test fails with exit 3 rather than passing.
+
+Reporting:
+
+- Human output goes to stderr (`=== SENSITIVE INFO LEAK SCAN ===`): pods, containers, log streams and log entries scanned, number of potential leaks, each leak by pod, container and pattern, skipped containers, and `Overall: PASS|FAIL`.
+- `summary-<run-id>.json` and `report-<run-id>.json` carry the same data under `sensitiveScan`. Each container with a leak is also one failed job (`classification: sensitive-leak`), so the exit code is 1 on a leak and 0 on a clean scan.
+- The same value logged many times by the same pattern in the same container is reported once, with an `occurrences` count.
+- **Matched values are never printed or written.** A leak shows only the pattern, location (`current` or `previous` log, line number) and a mask such as `****(14 chars)`.
+
+Built-in patterns: PEM private keys (plain and base64), JWTs, AWS access key ids, cephx keys, GitHub, Slack and Google tokens, credentials in URLs, Bearer and Basic credentials, and `password`, `passphrase`, `secret key`, `access key`, `api key`, `token` and `Authorization` assignments. Placeholders such as `<redacted>`, `********`, `$(VAR)` and words like `required` are ignored. Treat every hit as *potential*: confirm it in the container log before filing a bug.
+
+Add or change patterns without touching code:
+
+```yaml
+# my-patterns.yaml
+patterns:
+  - name: acme-token            # a name that exists replaces the built-in rule
+    regex: 'acme_[a-z0-9]{12}'  # Go (RE2) syntax, applied to each log line
+    value_group: 0              # capture group holding the secret; 0 = whole match
+    keywords: [acme_]           # optional cheap pre-filter, case-insensitive
+disable_patterns: [ceph-auth-key]
+```
+
+The same `patterns` and `disable_patterns` keys can sit under `cluster.sensitive` in a `--config` file. A bad regex, an unknown key, or a name in `disable_patterns` that does not exist exits 2 before the cluster is contacted. The scan needs `get`/`list` on pods and `get` on `pods/log` in the target namespace.
 
 ### Troubleshooting false-positive verify errors
 

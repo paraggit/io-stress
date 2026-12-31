@@ -35,6 +35,12 @@ const (
 	ClassUnknown = "unknown"
 	ClassInfra   = "infra"
 	ClassCleanup = "cleanup"
+	// ClassSensitive is a potential sensitive-information leak found in pod
+	// logs by check-sensitive-info-leak.
+	ClassSensitive = "sensitive-leak"
+
+	// CategorySensitiveScan is the JobResult category of that test.
+	CategorySensitiveScan = "sensitive-scan"
 )
 
 // AgentSummary is the small document an agent reads after a run.
@@ -50,9 +56,11 @@ type AgentSummary struct {
 	Failures      []FailureBrief `json:"failures"`
 	// Findings are cluster-level observations from the health gate and the
 	// backend leak check. Absent unless --health-gate or --leak-check ran.
-	Findings []Finding    `json:"findings,omitempty"`
-	Error    string       `json:"error,omitempty"`
-	Options  *UsedOptions `json:"options,omitempty"`
+	Findings []Finding `json:"findings,omitempty"`
+	// SensitiveScan is present only for check-sensitive-info-leak.
+	SensitiveScan *SensitiveScan `json:"sensitiveScan,omitempty"`
+	Error         string         `json:"error,omitempty"`
+	Options       *UsedOptions   `json:"options,omitempty"`
 }
 
 // UsedOptions is the effective run configuration. JSON names match long flag names.
@@ -101,6 +109,11 @@ type UsedOptions struct {
 	LeakCheck        bool   `json:"leak-check,omitempty"`
 	CephToolsNS      string `json:"ceph-tools-namespace,omitempty"`
 	LeakConfirmDelay string `json:"leak-confirm-delay,omitempty"`
+
+	// SensitivePatternsFile and SensitiveMaxLogBytes are set only by
+	// check-sensitive-info-leak.
+	SensitivePatternsFile string `json:"sensitive-patterns-file,omitempty"`
+	SensitiveMaxLogBytes  int64  `json:"sensitive-max-log-bytes,omitempty"`
 
 	Object                 bool   `json:"object,omitempty"`
 	ObjectOnly             bool   `json:"object-only,omitempty"`
@@ -279,6 +292,9 @@ func BuildAgentSummary(exitCode int, resultsDir string, results []JobResult, run
 			class = ClassInfra
 		case "cleanup-fail":
 			class = ClassCleanup
+		}
+		if r.Category == CategorySensitiveScan && r.Status == "fail" {
+			class = ClassSensitive
 		}
 		s.Failures = append(s.Failures, FailureBrief{
 			Pod:             r.Pod,
