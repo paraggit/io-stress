@@ -119,17 +119,22 @@ func TestSensitiveScanLeakFailsWithoutExposingValues(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := summary.SensitiveScan
-	wantLogFile := filepath.Join(cfg.Cluster.ResultsDir, "pod-logs-abc.log")
-	if s == nil || s.Status != report.SensitiveScanFail || s.PotentialLeaks != 2 || s.LogFile != wantLogFile {
+	wantLogDir := filepath.Join(cfg.Cluster.ResultsDir, "pod-logs-abc")
+	wantLeakyFile := filepath.Join(wantLogDir, "leaky", "main.log")
+	wantCleanFile := filepath.Join(wantLogDir, "clean", "main.log")
+	if s == nil || s.Status != report.SensitiveScanFail || s.PotentialLeaks != 2 || s.LogDir != wantLogDir {
 		t.Fatalf("scan = %+v", s)
 	}
-	rawLog, err := os.ReadFile(wantLogFile)
+	if _, err := os.Stat(wantCleanFile); err != nil {
+		t.Fatalf("expected separate log file for clean/main: %v", err)
+	}
+	rawLog, err := os.ReadFile(wantLeakyFile)
 	if err != nil {
 		t.Fatalf("read saved log file: %v", err)
 	}
 	logLines := strings.Split(strings.TrimSuffix(string(rawLog), "\n"), "\n")
 	for _, l := range s.Leaks {
-		if l.Pod != "leaky" || l.Container != "main" || l.Pattern == "" || !strings.HasPrefix(l.Masked, "****") || l.LogFile != wantLogFile {
+		if l.Pod != "leaky" || l.Container != "main" || l.Pattern == "" || !strings.HasPrefix(l.Masked, "****") || l.LogFile != wantLeakyFile {
 			t.Errorf("leak = %+v", l)
 		}
 		if l.Line < 1 || l.Line > len(logLines) {
@@ -146,7 +151,7 @@ func TestSensitiveScanLeakFailsWithoutExposingValues(t *testing.T) {
 	}
 
 	// Report, summary, stdout, and human output must never contain a secret value.
-	// Only the saved pod log file holds the raw collected logs.
+	// Only the saved pod log files hold the raw collected logs.
 	entries, err := os.ReadDir(cfg.Cluster.ResultsDir)
 	if err != nil {
 		t.Fatal(err)
@@ -155,7 +160,7 @@ func TestSensitiveScanLeakFailsWithoutExposingValues(t *testing.T) {
 	report.WriteSensitiveScan(&human, s)
 	outputs := map[string][]byte{"stdout": stdout.Bytes(), "human": human.Bytes()}
 	for _, e := range entries {
-		if e.Name() == "pod-logs-abc.log" {
+		if e.IsDir() {
 			continue
 		}
 		b, err := os.ReadFile(filepath.Join(cfg.Cluster.ResultsDir, e.Name()))
@@ -171,13 +176,13 @@ func TestSensitiveScanLeakFailsWithoutExposingValues(t *testing.T) {
 			}
 		}
 	}
-	for _, wantField := range []string{"file=" + wantLogFile, "pod=leaky", "container=main", "line=", "pattern=", "value=****"} {
+	for _, wantField := range []string{"file=" + wantLeakyFile, "pod=leaky", "container=main", "line=", "pattern=", "value=****"} {
 		if !strings.Contains(human.String(), wantField) {
 			t.Errorf("human output missing %q:\n%s", wantField, human.String())
 		}
 	}
 	if len(entries) != 3 {
-		t.Errorf("results dir has %d files, want report, summary, and pod-logs", len(entries))
+		t.Errorf("results dir has %d entries, want report, summary, and pod-logs dir", len(entries))
 	}
 }
 

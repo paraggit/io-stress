@@ -74,24 +74,24 @@ func scanAndFinalize(ctx context.Context, w io.Writer, client *k8s.Client, cfg *
 		return finalize(w, cfg.Cluster.ResultsDir, nil, fmt.Errorf("sensitive info leak check: %w", err), base)
 	}
 
-	// Step 2: Save collected logs into a log file before starting analysis.
-	logPath, cleanupTemp, err := sensitiveLogFilePath(cfg.Cluster.ResultsDir, cfg.Cluster.RunID)
+	// Step 2: Save each pod/container's collected logs into a separate log file.
+	logDir, cleanupTemp, err := sensitiveLogDirPath(cfg.Cluster.ResultsDir, cfg.Cluster.RunID)
 	if err != nil {
 		base.sensitiveScan = collected.ToScan()
 		return finalize(w, cfg.Cluster.ResultsDir, nil, fmt.Errorf("sensitive info leak check: %w", err), base)
 	}
 	if cleanupTemp {
-		defer os.Remove(logPath)
+		defer os.RemoveAll(logDir)
 	}
-	saved, err := sensitive.SaveCollectedLogs(logPath, collected)
+	saved, err := sensitive.SaveCollectedLogs(logDir, collected)
 	if err != nil {
 		base.sensitiveScan = collected.ToScan()
 		return finalize(w, cfg.Cluster.ResultsDir, nil, fmt.Errorf("sensitive info leak check: %w", err), base)
 	}
-	log.Printf("Saved collected pod logs to %s (%d stream(s))", saved.Path, collected.LogsScanned)
+	log.Printf("Saved %d collected pod/container log file(s) under %s", len(saved.Files), saved.Dir)
 
-	// Step 3: Analyze the saved log file.
-	scan, err := sensitive.AnalyzeLogFile(saved, collected, rules)
+	// Step 3: Analyze the saved log files.
+	scan, err := sensitive.AnalyzeLogFiles(saved, collected, rules)
 	base.sensitiveScan = scan
 	if err != nil {
 		return finalize(w, cfg.Cluster.ResultsDir, nil, fmt.Errorf("sensitive info leak check: %w", err), base)
@@ -101,17 +101,15 @@ func scanAndFinalize(ctx context.Context, w io.Writer, client *k8s.Client, cfg *
 	return finalize(w, cfg.Cluster.ResultsDir, sensitiveResults(scan, base.start), nil, base)
 }
 
-func sensitiveLogFilePath(resultsDir, runID string) (string, bool, error) {
+func sensitiveLogDirPath(resultsDir, runID string) (string, bool, error) {
 	if resultsDir != "" {
-		return filepath.Join(resultsDir, report.SensitiveLogFileName(runID)), false, nil
+		return filepath.Join(resultsDir, report.SensitiveLogDirName(runID)), false, nil
 	}
-	f, err := os.CreateTemp("", "odf-io-stress-pod-logs-*.log")
+	dir, err := os.MkdirTemp("", "odf-io-stress-pod-logs-*")
 	if err != nil {
-		return "", false, fmt.Errorf("create temp log file: %w", err)
+		return "", false, fmt.Errorf("create temp log dir: %w", err)
 	}
-	path := f.Name()
-	_ = f.Close()
-	return path, true, nil
+	return dir, true, nil
 }
 
 // sensitiveResults turns a scan into job results so the standard agent

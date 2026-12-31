@@ -120,6 +120,9 @@ func TestIgnoresBenignLines(t *testing.T) {
 		"password: <redacted>",
 		"password=********",
 		"token=REDACTED_VALUE_HERE",
+		"password=SENSITIVE-****",
+		"token=SENSITIVE-1234567890abcdef",
+		"api_key=SENSITIVE_VALUE_HERE",
 		"password: required",
 		"/opt/app-root/etc/generate_container_user: line 6: /opt/app-root/etc/passwd: Read-only file system",
 		"cannot open /etc/passwd: Permission denied",
@@ -565,42 +568,45 @@ func TestCollectSaveAndAnalyzeReportExactSavedFileLineNumbers(t *testing.T) {
 		t.Fatalf("streams = %d, want 2", len(collected.Streams))
 	}
 
-	// Step 2: Save collected logs to a log file.
-	logPath := filepath.Join(t.TempDir(), "collected.log")
-	saved, err := SaveCollectedLogs(logPath, collected)
+	// Step 2: Save each pod/container's collected logs to a separate file.
+	logDir := filepath.Join(t.TempDir(), "pod-logs")
+	saved, err := SaveCollectedLogs(logDir, collected)
 	if err != nil {
 		t.Fatalf("SaveCollectedLogs: %v", err)
 	}
-
-	// Step 3: Analyze the saved log file.
-	scan, err := AnalyzeLogFile(saved, collected, opts.Rules)
-	if err != nil {
-		t.Fatalf("AnalyzeLogFile: %v", err)
+	if len(saved.Files) != 2 {
+		t.Fatalf("saved.Files = %d, want 2", len(saved.Files))
 	}
-	if scan.LogFile != logPath {
-		t.Fatalf("scan.LogFile = %q, want %q", scan.LogFile, logPath)
+
+	// Step 3: Analyze the saved log files.
+	scan, err := AnalyzeLogFiles(saved, collected, opts.Rules)
+	if err != nil {
+		t.Fatalf("AnalyzeLogFiles: %v", err)
+	}
+	if scan.LogDir != logDir {
+		t.Fatalf("scan.LogDir = %q, want %q", scan.LogDir, logDir)
 	}
 	if scan.PotentialLeaks != 1 {
 		t.Fatalf("leaks = %+v, want 1", scan.Leaks)
 	}
+	wantAlphaFile := filepath.Join(logDir, "alpha", "c1.log")
+	wantBetaFile := filepath.Join(logDir, "beta", "c2.log")
+	if _, err := os.Stat(wantAlphaFile); err != nil {
+		t.Fatalf("expected separate log file for alpha/c1: %v", err)
+	}
 	leak := scan.Leaks[0]
-	if leak.LogFile != logPath || leak.Pod != "beta" || leak.Container != "c2" || leak.Pattern != "password-assignment" {
+	if leak.LogFile != wantBetaFile || leak.Pod != "beta" || leak.Container != "c2" || leak.Pattern != "password-assignment" {
 		t.Fatalf("unexpected leak metadata: %+v", leak)
 	}
 
-	// Verify the reported line number matches the exact line in the saved file:
-	// Line 1: === pod=alpha container=c1 source=current ===
-	// Line 2: ok line 1
-	// Line 3: === pod=spoof container=spoof source=current ===
-	// Line 4: no trailing newline
-	// Line 5: === pod=beta container=c2 source=current ===
-	// Line 6: first beta line
-	// Line 7: password=<fxPassword>
-	// Line 8: last beta line
-	if leak.Line != 7 {
-		t.Fatalf("leak.Line = %d, want 7", leak.Line)
+	// Verify the reported line number matches the exact line in beta/c2.log:
+	// Line 1: first beta line
+	// Line 2: password=<fxPassword>
+	// Line 3: last beta line
+	if leak.Line != 2 {
+		t.Fatalf("leak.Line = %d, want 2", leak.Line)
 	}
-	raw, err := os.ReadFile(logPath)
+	raw, err := os.ReadFile(wantBetaFile)
 	if err != nil {
 		t.Fatal(err)
 	}
