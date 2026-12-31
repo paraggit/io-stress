@@ -17,6 +17,14 @@ func SummaryFileName(runID string) string {
 	return fileName("summary", runID)
 }
 
+// SensitiveLogFileName is pod-logs.log, or pod-logs-<run id>.log when the run has an id.
+func SensitiveLogFileName(runID string) string {
+	if runID == "" {
+		return "pod-logs.log"
+	}
+	return "pod-logs-" + runID + ".log"
+}
+
 func fileName(base, runID string) string {
 	if runID == "" {
 		return base + ".json"
