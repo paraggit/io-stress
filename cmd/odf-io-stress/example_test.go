@@ -285,8 +285,11 @@ const fioExamples = `# Default run (4 PVC/pod pairs per backend)
 # Fail the run if it stranded an RBD image, CephFS subvolume or omap key
 ./odf-io-stress run fio --leak-check
 
-# Both checks, with a longer confirmation window on a busy shared cluster
-./odf-io-stress run fio --health-gate --leak-check --leak-confirm-delay 2m
+# Fail the run if it caused node/namespace CPU spin, memory leaks, or abnormal resource consumption
+./odf-io-stress run fio --resource-check
+
+# All checks (health gate, backend leak check, and resource consumption analysis)
+./odf-io-stress run fio --health-gate --leak-check --resource-check --leak-confirm-delay 2m
 `
 
 const objectExamples = `# Short run: 2 buckets, 500 objects, full verify, no PVCs

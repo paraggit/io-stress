@@ -50,7 +50,7 @@ type Cluster struct {
 }
 
 // Checks turns on the cluster-level oracles that run around a workload rather
-// than as part of it. Both are off by default: they need the Rook toolbox and
+// than as part of it. They are off by default: they need the Rook toolbox and
 // cluster-wide read access, which not every run has.
 type Checks struct {
 	// HealthGate snapshots Ceph and ODF pod state before and after the run
@@ -59,6 +59,9 @@ type Checks struct {
 	// LeakCheck reconciles the Ceph backend against Kubernetes and fails a
 	// passing run when it left an image, subvolume or omap key behind.
 	LeakCheck bool `yaml:"leak_check" json:"leak_check"`
+	// ResourceCheck analyzes node and namespace CPU/memory consumption to detect
+	// ODF product bugs (memory leaks, runaway CPU spin, OOM risk).
+	ResourceCheck bool `yaml:"resource_check" json:"resource_check"`
 	// ToolsNS is where the rook-ceph-tools pod and the ODF components live.
 	ToolsNS string `yaml:"tools_namespace" json:"tools_namespace"`
 	// ConfirmDelay is the gap between the leak check's two passes. An orphan

@@ -369,6 +369,10 @@ func addCheckFlags(fs *pflag.FlagSet) {
 		fs.Bool("leak-check", def.Cluster.Checks.LeakCheck,
 			"Reconcile RBD images, CephFS subvolumes and ceph-csi omap keys against Kubernetes; fail a passing run that leaked one")
 	}
+	if fs.Lookup("resource-check") == nil {
+		fs.Bool("resource-check", def.Cluster.Checks.ResourceCheck,
+			"Analyze node and namespace CPU and memory consumption to detect ODF product bugs (memory leaks, excessive CPU, OOM risk)")
+	}
 	if fs.Lookup("ceph-tools-namespace") == nil {
 		fs.String("ceph-tools-namespace", def.Cluster.Checks.ToolsNS,
 			"Namespace holding the rook-ceph-tools pod and the ODF components")

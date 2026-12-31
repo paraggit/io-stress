@@ -336,6 +336,7 @@ Each suite entry is a pattern with `name`, optional `category`/`size`/`runtime`,
 | `--object-event-sample` | `0` | Record 1 in N successful S3 calls. Errors and retries are always recorded |
 | `--health-gate` | `false` | Snapshot Ceph, ODF pod and Warning-event state before and after the run, and scrape operator errors; fail a passing run that degraded the cluster |
 | `--leak-check` | `false` | Reconcile RBD images, CephFS subvolumes and ceph-csi omap keys against Kubernetes; fail a passing run that leaked one |
+| `--resource-check` | `false` | Analyze node and namespace CPU and memory consumption to detect ODF product bugs (memory leaks, excessive CPU, OOM risk) |
 | `--ceph-tools-namespace` | `openshift-storage` | Namespace holding the `rook-ceph-tools` pod and the ODF components |
 | `--leak-confirm-delay` | `30s` | Gap between the leak check's two passes; an orphan must survive it to be reported |
 
@@ -919,11 +920,14 @@ If `integrity-seed` reports pass but `phase3-verify` fails on Block, check that 
 
 Every suite above answers "did the workload succeed?". Neither answers "and what did it do to the cluster?" — a run can pass while leaving Ceph in `HEALTH_WARN`, while a CSI pod crash-looped, or while the provisioner stranded an RBD image that nothing will ever reclaim.
 
-Two optional checks close that gap. Both are off by default, both need the `rook-ceph-tools` pod and cluster-wide read access, and neither changes what the workload does.
+Three optional checks close that gap. All are off by default, need cluster read access, and do not alter workload behavior.
 
 ```bash
-# Fail the run if the suite damaged the cluster or leaked a backend resource
-./odf-io-stress run test block-snap-clone-integrity --health-gate --leak-check
+# Fail the run if the suite damaged the cluster, leaked a backend resource, or exhibited ODF CPU/memory bugs
+./odf-io-stress run test block-snap-clone-integrity --health-gate --leak-check --resource-check
+
+# Resource analysis only
+./odf-io-stress run fio --resource-check
 
 # Longer confirmation window on a busy shared cluster
 ./odf-io-stress run fio --leak-check --leak-confirm-delay 2m
@@ -987,6 +991,26 @@ Keys in the `csi.snaps.default` journal are matched against VolumeSnapshotConten
 
 The pool and filesystem come from the StorageClass's own `pool` / `fsName` parameters, falling back to the ODF default naming when they cannot be read.
 
+### `--resource-check`
+
+Analyzes node-level and namespace-level CPU and memory consumption during and after the run to identify, isolate, and prove potential ODF product bugs rather than simply reporting resource numbers.
+
+**1. Node-Level Resource Analysis:**
+- Analyzes node utilization using `oc adm top nodes` (CPU millicores, CPU%, memory bytes, memory%).
+- Identifies unusual memory pressure (>= 85%) and excessive CPU saturation (>= 85%).
+- Analyzes node process lists (`ps aux`), isolating ODF daemons (`ceph-osd`, `ceph-mon`, `ceph-mgr`, `ceph-mds`, `ceph-rgw`, `csi-rbdplugin`, `csi-cephfsplugin`) from non-ODF system/application workloads.
+- Flags abnormal ODF resource consumption: runaway daemon CPU spins (>= 50%), memory runaway (>= 35%), and cross-node daemon resource skews (e.g. 1 OSD consuming 95% CPU while peer OSDs consume <5%).
+
+**2. Namespace-Level Resource Analysis (`openshift-storage`):**
+- Periodically samples pod and container CPU and memory metrics (`oc adm top pods`) throughout workload phases.
+- **Memory Leak Detection:** Evaluates multi-sample time-series data for continuous monotonic memory growth (>25% and >40 MiB increase without garbage collection/stabilization).
+- **Abnormal Controller CPU:** Detects continuous CPU spin loops and excessive CPU consumption in ODF controllers, operators, and CSI provisioners.
+- **Component Limits:** Verifies that individual ODF components stay within expected operational resource boundaries.
+
+**3. Health, Event & Log Correlation (QE Diagnostics):**
+- Correlates resource anomalies with pod restarts, unready pod states, Kubernetes Warning events (`OOMKilling`, `Evicted`, `BackOff`), and error logs (`runtime: out of memory`, `goroutine stack exceeds`, `mds_cache_memory_limit exceeded`, `heartbeat timeout`).
+- Produces structured QE diagnostic evidence with suspected root cause, exact pod/node names, metric progressions, reproduction steps, and diagnostic inspection commands (`oc adm top`, `oc debug node`, `oc logs`).
+
 ### Reading the result
 
 Findings appear as `findings[]` in `summary.json` and as a `=== FINDINGS ===` block on stderr. Each has `kind`, `severity`, `summary`, and usually `detail` and `count`.
@@ -1026,6 +1050,9 @@ The `results/` directory is gitignored.
 cmd/odf-io-stress/   # CLI entrypoint (run, options, example, generate-config, hidden s3-worker)
 pkg/config/          # Config types, load/merge, flags, defaults, object profiles
 pkg/fio/             # FIO job definitions (pattern → job)
+pkg/health/          # Ceph status, pod health, operator logs, warning events
+pkg/leak/            # Backend orphan reconciliation (RBD, CephFS, omap)
+pkg/resource/        # Node & namespace CPU/memory analysis, leak detection, QE diagnostics
 pkg/objstore/        # Deterministic keys/payloads and the S3 client used by s3-worker
 pkg/worker/          # In-cluster object phases
 pkg/k8s/             # Kubernetes helpers (PVC, pod, snapshot, ObjectBucketClaim)
